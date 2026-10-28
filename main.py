@@ -42,9 +42,10 @@ REPOS = [r.strip() for r in os.environ.get("PIPELINE_REPOS", DEFAULT_REPOS).spli
 WINDOW_START = datetime.fromisoformat(os.environ.get("PIPELINE_START", "2024-01-01")).replace(
     tzinfo=UTC
 )
-# Re-read a few days before each watermark: commits are dated when written, not
-# when merged, so a late-merged commit can predate the previous run.
-INCREMENTAL_OVERLAP = timedelta(days=3)
+# Re-read commits from a few days before their watermark: commits are dated when
+# written, not when merged, so a late-merged commit can predate the previous run.
+# PR updated_at is exact, so PRs need no overlap.
+COMMIT_OVERLAP = timedelta(days=3)
 
 SECRET_BLOCK = "dqb5ee-pat"  # Prefect Secret block used by the deployment
 
@@ -125,26 +126,34 @@ def fetch_endpoint(
     return summary
 
 
-def prs_created_since(pulls_dir: Path, since: datetime) -> list[int]:
-    """PR numbers in the landed pulls pages created on or after `since`."""
+def prs_needing_reviews(pulls_dir: Path, updated_since: datetime) -> list[int]:
+    """Landed PRs created in the window and updated on or after `updated_since`.
+
+    A PR page can reach past the incremental cutoff (pages hold 100 PRs), so the
+    updated_at filter keeps review calls to new or updated PRs only. A new review
+    bumps its PR's updated_at, so no review is missed.
+    """
     numbers = set()
     for path in sorted(pulls_dir.glob("page_*.json")):
         for pr in json.loads(path.read_text())["data"]:
-            if parse_ts(pr["created_at"]) >= since:
+            created, updated = parse_ts(pr["created_at"]), parse_ts(pr["updated_at"])
+            if created >= WINDOW_START and updated >= updated_since:
                 numbers.add(pr["number"])
     return sorted(numbers)
 
 
 @task(**FETCH_RETRIES)
-def fetch_reviews(client: GitHubClient, repo: str) -> dict:
-    """Fetch reviews for every landed PR created in the window, merged or not."""
+def fetch_reviews(client: GitHubClient, repo: str, updated_since: datetime) -> dict:
+    """Fetch reviews for landed PRs created in the window (merged or not) and updated
+    since the last load."""
     logger = task_logger("extract")
-    numbers = prs_created_since(repo_dir(repo) / "pulls", WINDOW_START)
+    numbers = prs_needing_reviews(repo_dir(repo) / "pulls", updated_since)
     logger.info(
-        "%s: fetching reviews for %s PRs created since %s",
+        "%s: fetching reviews for %s PRs created since %s and updated since %s",
         repo,
         len(numbers),
         WINDOW_START.date(),
+        iso(updated_since),
     )
     totals = Counter()
     for i, number in enumerate(numbers, start=1):
@@ -174,18 +183,18 @@ def extract() -> dict:
 
     watermarks = read_watermarks(DB_PATH)
 
-    def start_for(repo: str, endpoint: str) -> datetime:
-        """Window start on a first run; just before the last load's watermark after."""
+    def start_for(repo: str, endpoint: str, overlap: timedelta = timedelta(0)) -> datetime:
+        """Window start on a first run; the last load's watermark (less overlap) after."""
         if (repo, endpoint) not in watermarks:
             return WINDOW_START
-        return max(watermarks[(repo, endpoint)] - INCREMENTAL_OVERLAP, WINDOW_START)
+        return max(watermarks[(repo, endpoint)] - overlap, WINDOW_START)
 
     client = GitHubClient(get_github_token(), logger)
     summaries = {}
     for repo in REPOS:
         base = f"{API_URL}/repos/{repo}"
         commits_since, pulls_since = (
-            start_for(repo, "commits"),
+            start_for(repo, "commits", COMMIT_OVERLAP),
             start_for(repo, "pulls"),
         )
         logger.info(
@@ -208,7 +217,7 @@ def extract() -> dict:
             f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
             stop_before=pulls_since,
         )
-        summaries[f"{repo} reviews"] = fetch_reviews(client, repo)
+        summaries[f"{repo} reviews"] = fetch_reviews(client, repo, pulls_since)
         summaries[f"{repo} releases"] = fetch_endpoint(
             client, repo, "releases", f"{base}/releases?per_page={PER_PAGE}"
         )
