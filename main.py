@@ -10,6 +10,7 @@ from pathlib import Path
 from prefect import flow, task
 from prefect.blocks.system import Secret
 from prefect.cache_policies import NO_CACHE
+from prefect_dbt import PrefectDbtRunner, PrefectDbtSettings
 
 from pipeline.github import (
     API_URL,
@@ -33,6 +34,7 @@ DB_PATH = (
 )
 LOADED_MARKER = RAW_DIR / "_LOADED"
 PLOTS_DIR = PROJECT_DIR / "plots"
+DBT_LOG_DIR = PROJECT_DIR / "logs" / "dbt"
 
 # Package set B. PIPELINE_REPOS / PIPELINE_START override these for small dev runs.
 DEFAULT_REPOS = "scikit-learn/scikit-learn,dask/dask,plotly/plotly.py"
@@ -233,9 +235,31 @@ def load() -> dict[str, int]:
 
 
 @task
-def dbt_build() -> None:
-    """Task 3: run `dbt build` (staging, facts, marts, tests)."""
-    task_logger("dbt_build").info("Task 3 (dbt build) not implemented yet")
+def dbt_build() -> dict[str, int]:
+    """Task 3: run `dbt build` (staging, facts, marts, tests); fail on any error."""
+    logger = task_logger("dbt_build")
+    os.environ["DBT_DUCKDB_PATH"] = str(DB_PATH)  # read by profiles.yml
+    runner = PrefectDbtRunner(
+        settings=PrefectDbtSettings(project_dir=PROJECT_DIR, profiles_dir=PROJECT_DIR)
+    )
+    args = [
+        "build",
+        "--vars",
+        json.dumps({"window_start": WINDOW_START.date().isoformat()}),
+        "--log-path",
+        str(DBT_LOG_DIR),  # dbt's own log: logs/dbt/dbt.log
+    ]
+    logger.info("Running dbt %s", " ".join(args))
+    result = runner.invoke(args)  # raises if any model or test fails
+
+    # Mirror each model and test result into logs/dbt_build.log
+    statuses = Counter()
+    for node in result.result.results:
+        status = str(node.status).split(".")[-1].lower()
+        statuses[status] += 1
+        logger.info("%-6s %-55s %.2fs", status.upper(), node.node.name, node.execution_time)
+    logger.info("dbt build finished: %s", dict(statuses))
+    return dict(statuses)
 
 
 @task

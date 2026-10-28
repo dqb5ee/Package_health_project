@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: main
+    description: >
+      Raw GitHub records loaded by Task 2 (one row per record, upserted on
+      (repo, id)). Every field not extracted here stays in `payload`.
+    tables:
+      - name: raw_commits
+        description: Commits on each repo's default branch since the window start. id = sha.
+      - name: raw_pull_requests
+        description: Pull requests updated since the window start. id = PR number.
+      - name: raw_pr_reviews
+        description: Reviews of PRs created in the window. id = review id.
+      - name: raw_releases
+        description: All releases, including drafts. id = release id.
