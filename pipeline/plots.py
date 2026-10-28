@@ -152,6 +152,7 @@ def dimension_profile(con: duckdb.DuckDBPyConnection, path: Path) -> Path:
                 f"#{row.rank} {short(row.repo)}   score {row.health_score:.3f}", loc="left"
             )
             ax.set_xlabel("Subscore (0 = worst, 1 = best of the 3)")
+        axes[0].set_ylabel("Health dimension (weight in score)")
         fig.legend(
             handles=repo_legend(ranking, marker="dot"),
             loc="lower center",
@@ -209,6 +210,8 @@ def monthly_trends(con: duckdb.DuckDBPyConnection, path: Path) -> Path:
                 )
             ax.set_title(title, loc="left")
             ax.set_ylabel(ylabel)
+            if ax in axes[-1]:  # bottom row; the top row shares these x-axes
+                ax.set_xlabel("Month")
             if scale == "log":
                 ax.set_yscale("log")
                 ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
