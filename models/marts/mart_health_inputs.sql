@@ -57,7 +57,8 @@ quarterly_authors as (
     group by all
 ),
 
--- Bus factor: fewest authors who together account for 50% of merged PRs
+-- Concentration of work: share of merged PRs by the single most prolific non-bot
+-- author. A share version of the bus factor (which is a raw count of people).
 author_merges as (
     select repo, author_login, count(*) as merged
     from prs
@@ -65,14 +66,10 @@ author_merges as (
     group by all
 ),
 
-cumulative as (
-    select
-        repo,
-        row_number() over (partition by repo order by merged desc, author_login)  as k,
-        sum(merged) over (partition by repo order by merged desc, author_login
-                          rows between unbounded preceding and current row)       as cum_merged,
-        sum(merged) over (partition by repo)                                       as total_merged
+concentration as (
+    select repo, max(merged) / sum(merged) as top_author_share
     from author_merges
+    group by repo
 )
 
 select
@@ -89,7 +86,7 @@ select
     coalesce(rel.n_releases, 0) / (run.window_days / 365.25)   as releases_per_year,
     rel.release_gap_cv,
     q.active_contributors_per_quarter,
-    b.bus_factor
+    b.top_author_share
 from repos as r
 cross join run
 left join commit_metrics as c   on c.repo = r.repo
@@ -98,6 +95,4 @@ left join release_metrics as rel on rel.repo = r.repo
 left join (
     select repo, avg(authors) as active_contributors_per_quarter from quarterly_authors group by repo
 ) as q on q.repo = r.repo
-left join (
-    select repo, min(k) as bus_factor from cumulative where cum_merged >= 0.5 * total_merged group by repo
-) as b on b.repo = r.repo
+left join concentration as b on b.repo = r.repo

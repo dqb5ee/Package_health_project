@@ -59,6 +59,10 @@ def test_run_scoring_writes_ranked_table(tmp_path):
     frame = pd.DataFrame([{"repo": "good/repo", **good}, {"repo": "bad/repo", **bad}])
     con.register("inputs", frame[["repo", *columns]])
     con.execute("create table mart_health_inputs as select * from inputs")
+    con.execute(
+        "create table fct_pull_requests (repo varchar, author_login varchar,"
+        " is_merged boolean, is_bot boolean)"
+    )
 
     run_scoring(con, LOGGER)
 

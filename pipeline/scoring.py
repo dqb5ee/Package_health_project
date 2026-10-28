@@ -44,9 +44,9 @@ DIMENSIONS: dict[str, list[Metric]] = {
     ],
     "contributor_base": [
         Metric(
-            "bus_factor",
-            +1,
-            "Fewest non-bot authors who together account for 50% of merged PRs",
+            "top_author_share",
+            -1,
+            "Share of merged PRs written by the most prolific non-bot author",
         ),
     ],
     "activity": [
@@ -172,6 +172,26 @@ def metric_table(inputs: pd.DataFrame, metric_scores: pd.DataFrame) -> pd.DataFr
     return pd.DataFrame(rows)
 
 
+def bus_factor(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Fewest non-bot authors who together wrote 50% of each repo's merged PRs."""
+    sql = """
+        with author_merges as (
+            select repo, author_login, count(*) as merged
+            from fct_pull_requests where is_merged and not is_bot group by all
+        ),
+        cumulative as (
+            select repo,
+                   row_number() over (partition by repo order by merged desc, author_login) as k,
+                   sum(merged) over (partition by repo order by merged desc, author_login
+                                     rows between unbounded preceding and current row) as cum,
+                   sum(merged) over (partition by repo) as total
+            from author_merges
+        )
+        select repo, cast(min(k) as integer) as bus_factor
+        from cumulative where cum >= 0.5 * total group by repo order by repo"""
+    return pd.DataFrame(con.execute(sql).fetchnumpy())
+
+
 def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
     """Score and rank the repos; log everything and write health_ranking and
     health_metric_scores back to the database."""
@@ -224,6 +244,12 @@ def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
         ranking.to_string(index=False, float_format=lambda v: f"{v:.3f}"),
     )
     logger.info("Sensitivity of the ranking:\n%s", sensitivity(inputs).to_string(index=False))
+    logger.info(
+        "Context, not scored: bus factor (fewest non-bot authors making up 50%% of merged PRs)."
+        " It is a raw count, so the score uses top_author_share, which orders repos the same"
+        " way:\n%s",
+        bus_factor(con).to_string(index=False),
+    )
 
     scores = metric_table(inputs, metric_scores)
     con.register("ranking_df", ranking)

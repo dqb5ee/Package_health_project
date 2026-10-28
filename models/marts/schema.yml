@@ -137,5 +137,5 @@ models:
         description: "Release regularity (lower is healthier): coefficient of variation of days between releases."
       - name: active_contributors_per_quarter
         description: "Contributor base (higher is healthier): average distinct non-bot PR authors per complete quarter."
-      - name: bus_factor
-        description: "Contributor base (higher is healthier): fewest non-bot authors accounting for 50% of merged PRs."
+      - name: top_author_share
+        description: "Contributor base (lower is healthier): share of merged PRs written by the single most prolific non-bot author. A share-based bus factor: the rubric's bus factor is a raw count of people, which mart_health_inputs must not hold."
