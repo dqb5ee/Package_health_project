@@ -1,313 +1,349 @@
-# Data Project 2 // Open Source Package Health: GitHub Data Pipeline
+# Open Source Package Health: GitHub Data Pipeline
 
-Released: Oct 23, 2026 | Due: Nov 02, 2026
+DS3022 Data Project 2 · computing ID `dqb5ee` · **package set B**: `scikit-learn/scikit-learn`, `dask/dask`, `plotly/plotly.py`
 
-> **Before you submit**, work through the [submission checklist](CHECKLIST.md). It lists every deliverable and what to submit in Canvas: your repository URL, and which extended items you attempted.
+One Prefect flow (`dqb5ee-package-health-flow` in `main.py`) pulls GitHub activity for the three repos from 2024-01-01 through the time of the run, and ranks them from healthiest to least healthy development community. The assignment text and rubric are in [ASSIGNMENT.md](ASSIGNMENT.md).
 
-## Overview
+**Result (run of 2026-10-28):**
 
-In this project students will build one Prefect flow that pulls GitHub activity for three data science packages and ranks them from healthiest to least healthy development community. The project is worth **100 points**: **82** core, **8** extended, and **10** for an oral interview.
-
-The flow must run end to end from a single entry point and contain six tasks: (1) extract from the GitHub API to JSON files, (2) load into DuckDB, (3) build and test staging, fact, and mart models with `dbt`, (4) validate the results in Python (no `dbt`), (5) model and rank, (6) plot. Task 3 is the only task that runs `dbt`. Each task is graded on its own, and each is designed to require real problem solving rather than a single library call.
-
-Analysis window: **2024-01-01 through the time of each run.** The start date is fixed and shared by all projects; the end is open, so the window grows with every run (34 months as of October 2026). There is no end date to configure: anything GitHub returns already falls before the run.
-
-```mermaid
-flowchart LR
-    api[(GitHub API)] --> t1
-    subgraph flow [Prefect flow]
-        direction LR
-        t1["<b>1 · Extract</b><br/>4 endpoints × 3 repos<br/>data/raw/"] --> t2["<b>2 · Load</b><br/>4 raw_* tables<br/>packages.duckdb"] --> t3["<b>3 · dbt build</b><br/>4 stg, 2 fct, 2 mart<br/>+ tests"] --> t4["<b>4 · Validation</b><br/>(Python)<br/>checks, outliers,<br/>statistics"] --> t5["<b>5 · Model</b><br/>health scores<br/>+ ranking"] --> t6["<b>6 · Plot</b><br/>PNGs<br/>plots/"]
-    end
-    classDef box fill:#ffffff,stroke:#6b7280,color:#111827
-    class api,t1,t2,t3,t4,t5,t6 box
-    style flow fill:#f3f4f6,stroke:#9ca3af,color:#111827
-    linkStyle default stroke:#4b5563
-```
-
-## Package selection
-
-Students will choose one of three preassigned sets of packages. Fixed sets equalize the API workload and guarantee a spread of community sizes so the ranking has something to find.
-
-Each set mixes one large project with two smaller ones. The sets are balanced at roughly 7,000 PRs created and 5,500 PRs merged each across the analysis window (as of October 2026).
-
-| Set | Large (heavy pagination) | Smaller |
+| Rank | Repo | Health score |
 | --- | --- | --- |
-| A | `numpy/numpy` | `networkx/networkx`, `statsmodels/statsmodels` |
-| B | `scikit-learn/scikit-learn` | `dask/dask`, `plotly/plotly.py` |
-| C | `matplotlib/matplotlib` | `pydata/xarray`, `lightgbm-org/LightGBM` |
-
-Indicate your selection A, B, or C in the Canvas quiz form.
-
-## Create your repository
-
-Do not fork this repository. Create your own copy from the template:
-
-1. At the top of this repository's page, click **Use this template** → **Create a new repository**.
-2. Set **Owner** to your personal GitHub account and give the repository a name.
-3. Under visibility, select **Private**. GitHub may preselect **Public**; change it before continuing.
-4. Click **Create repository**.
-5. In your new repository, go to **Settings** → **Collaborators** → **Add people** and add `nmagee`, `elaineliu05`, and `tcusick8`.
-6. Clone your new repository and do all of your work there.
-
-> **Your repository must be private.** If you created it as public, change it now: **Settings** → **General** → **Danger Zone** → **Change repository visibility** → **Private**.
-
-## General requirements — 13 points
-
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Submission | All code, README, and plots are committed by the deadline in a **private** repository created from this template, with instructional staff added as collaborators (see [Create your repository](#create-your-repository)). | 1 |
-| Single Prefect flow | One `@flow` orchestrates the six (6) core tasks in order; running the flow executes the whole pipeline, including `dbt build` (Task 3). The six tasks are the backbone of the flow: helper tasks (e.g. a per-request fetch with its own retries, or a task mapped over repos) and subflows are allowed to carry out the work of any of the six. Helper functions and classes may live in additional Python modules imported by the flow. | 3 |
-| Execution | The flow runs to completion from a clean clone with only a GH token; experiences no unhandled exceptions. | 2 |
-| Secrets | The GitHub PAT is read from an environment variable or Prefect Secret block; no token appears anywhere in the repository or its history. | 1 |
-| Retries and error handling | Tasks use Prefect retries with backoff where failure is transient; HTTP and parsing errors are caught and handled with context. | 2 |
-| Logging | Each task logs through the Prefect logger AND to its own log file in the project directory (dbt's own log should also be saved). | 1 |
-| Code quality | Functions should be well-formed with `return`, appropriate flow control, and not unnecessarily verbose; files organized into folders (flow, dbt, plots). | 1 |
-| Reproducibility | Dependencies pinned in `requirements.txt`, `Pipfile`, or `pyproject.toml`; README explains setup, run command, and expected runtime. | 1 |
-| No cruft | The repository contains no database files, log files, raw API dumps, or caches. It contains no binaries, `venv` folder or virtualenv artifacts apart from dependency manifests (above) | 1 |
-
-## How Tasks 1 and 2 fit together
-
-Tasks 1 and 2 split the work of getting data from GitHub into DuckDB into two separate jobs:
+| 1 | scikit-learn | 0.774 |
+| 2 | plotly.py | 0.460 |
+| 3 | dask | 0.367 |
 
 ```
-GitHub API ──Task 1: Extract──▶ data/raw/*.json ──Task 2: Load──▶ packages.duckdb (raw_* tables) ──Task 3: dbt──▶ marts
+GitHub API ─▶ 1 Extract ─▶ data/raw/*.json ─▶ 2 Load ─▶ packages.duckdb (raw_*) ─▶ 3 dbt build ─▶ marts
+                                                                                     │
+                                       plots/*.png ◀─ 6 Plot ◀─ 5 Score ◀─ 4 Validate ◀┘
 ```
 
-- **Task 1 only talks to GitHub and writes files.** It never writes to DuckDB. Its job is to get every page of every endpoint onto disk, without exceeding the rate limit and without losing work if the run is interrupted.
-- **Task 2 only reads files and writes to DuckDB.** It never calls the API. Its job is to load the landed files into raw tables so that re-running it never creates duplicates.
+## Setup and running
 
-Because the raw responses stay on disk, you can fix a bug in Task 2 or any `dbt` model and rerun it without spending API quota. Add `data/` to `.gitignore`; landed data files must never be committed (see *No cruft* above).
+Requirements: Python 3.12, [pipenv](https://pipenv.pypa.io), and a GitHub personal access token. A classic token with no scopes is enough, because all three repos are public.
 
-> **A note on design**: Any task can be run in parallel using Prefect's `.map` feature. And, since you are working on 3 repositories at once, your code can theoretically work on more than one repo at a time, fetching multiple sources of data at the same time for each.
-
-## Task 1: Extract from GitHub — 16 points
-
-> **Build your flow** in the `main.py` module. All flow and logic should be there, unless you incorporate other modules via import.
-
-Pull every required endpoint for all three repositories, across every page, and write each response page to disk as a JSON file. Restrict to the analysis window wherever the endpoint supports it (`since` for commits; no `until` is needed because the window runs through the present). Pull requests have no date filter: sort by `updated` descending and stop paginating once you pass the window start. Releases are small enough to fetch in full.
-
-Example URL using `since`:
-
-    https://api.github.com/repos/numpy/numpy/commits?since=2024-01-01T00:00:00Z&per_page=100
-
-**Required endpoints** (per repo; `{r}` = `owner/name`):
-
-| Endpoint | Path | Notes |
-| --- | --- | --- |
-| Commits | `GET /repos/{r}/commits?since=…` | |
-| Pull requests | `GET /repos/{r}/pulls?state=all&sort=updated&direction=desc` | |
-| PR reviews | `GET /repos/{r}/pulls/{number}/reviews` | One call per PR created in the window, merged or not (first review time). |
-| Releases | `GET /repos/{r}/releases` | |
-
-You may add other endpoints if you use them in a metric.
-
-**Landing format.** Write one file per response page:
-
-```
-data/raw/<owner>__<repo>/<endpoint>/page_0001.json
+```bash
+git clone https://github.com/dqb5ee/ds3022_dp2.git && cd ds3022_dp2
+pipenv install --dev            # exact versions from Pipfile.lock
+export GH_PAT=<your token>      # read from the environment; never stored in the repo
+pipenv run python main.py       # runs all six tasks
 ```
 
-Each file is a JSON object with the request metadata and the unmodified response body:
+If `GH_PAT` is not set, the flow falls back to the Prefect Secret block `dqb5ee-pat`, which the deployment uses. Logs go to whichever Prefect server your active profile points at. With no profile configured, Prefect starts a temporary local server.
 
-```json
-{
-  "repo": "numpy/numpy",
-  "endpoint": "pulls",
-  "url": "https://api.github.com/repos/numpy/numpy/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1",
-  "page": 1,
-  "fetched_at": "2026-11-02T14:03:11Z",
-  "data": [ ... ]
-}
+**Expected runtime**
+
+| Run | Time | API requests |
+| --- | --- | --- |
+| First (full) run | about 1 hour measured; 1–2 hours depending on how much of the token's hourly budget is free at the start | 7,244 |
+| Later (incremental) runs | about 20 seconds (17 s measured) | 13 |
+
+The full run takes more than the 5,000 requests per hour that GitHub allows, so it always includes at least one wait for the rate limit to reset. Tasks 2–6 take about 15 seconds together. You can interrupt a run at any time (Ctrl-C) and rerun the same command; it resumes without re-downloading anything.
+
+**Other commands**
+
+```bash
+pipenv run pytest                                      # 27 offline tests (no API calls)
+pipenv run ruff check . && pipenv run ruff format .    # lint and format
+PIPELINE_REPOS=dask/dask PIPELINE_START=2026-10-01 pipenv run python main.py      # small dev run
+PIPELINE_DATA_DIR=/tmp/dev pipenv run python main.py   # use a separate raw/ folder and database
 ```
 
-**Resume or start fresh?** Task 2 creates an empty marker file, `data/raw/_LOADED`, once everything in `data/raw/` has been loaded into DuckDB:
+**Layout**
 
-```python
-Path("data/raw/_LOADED").touch()
+```
+main.py                 the flow and its six tasks (plus helper fetch tasks)
+pipeline/               modules imported by the flow
+  github.py             HTTP client: rate limits, errors, pagination, landing files
+  load.py · state.py    raw tables, upserts, _load_state watermarks
+  validate.py           Task 4 checks, outliers, statistics
+  scoring.py            Task 5 metrics, weights, ranking
+  plots.py              Task 6 charts
+models/staging/         dbt sources and stg_* models
+models/marts/           fct_* and mart_* models, schema.yml docs and tests
+macros/window.sql       window start, run time, bot rule
+tests/                  pytest tests (test_*.py) and dbt singular tests (assert_*.sql)
+plots/                  the three PNGs (committed)
+dbt_project.yml · profiles.yml · Pipfile · Pipfile.lock · pyproject.toml
 ```
 
-At the start of each run, Task 1 checks for that file:
+Not committed, by design: `data/`, `packages.duckdb`, `logs/`, `target/`, `.venv/`. Each task writes its own log file (`logs/extract.log`, `logs/load.log`, `logs/dbt_build.log`, `logs/validate.log`, `logs/score.log`, `logs/plot.log`), and dbt's own log goes to `logs/dbt/dbt.log`. Everything also goes to the Prefect logger.
 
-| What Task 1 finds | What it means | What Task 1 does |
-| --- | --- | --- |
-| No `_LOADED` file | The last run stopped before everything was loaded | **Resume:** keep the files, skip pages already on disk, fetch the rest |
-| `_LOADED` file present | Everything on disk is already safe in DuckDB | **Start fresh:** delete `data/raw/`, then fetch only records updated since the `_load_state` watermark (see Task 2) |
+## Task 1: Extract
 
-On the very first run there is no `data/raw/` and no `_load_state`, so Task 1 fetches the full window.
+For each repo, Task 1 fetches commits (`since` = window start), pull requests (`state=all`, sorted by `updated`, descending), reviews for every PR created in the window (merged or not), and all releases. It follows the `Link: rel="next"` header with `per_page=100`, and logs the record count for each endpoint and repo.
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Required endpoints | Every endpoint in the table above is fetched for all three repos. | 3 |
-| Review calls | Reviews are fetched for every PR created in the window, merged or not. These per-PR calls multiply your request volume and are what push each set past the hourly limit. | 3 |
-| Pagination | Follows the `Link` header (`rel="next"`) with `per_page=100` until no next page remains. Record counts are logged per endpoint per repo. | 3 |
-| Primary rate limit | Reads `X-RateLimit-Remaining` and `X-RateLimit-Reset` on every response and sleeps until the reset time before the budget reaches zero. The 5,000 requests/hour limit cannot be raised. | 3 |
-| Other HTTP errors | Handles 403/429 (secondary rate limits; honor `Retry-After`) and 5xx errors using Prefect `retries` and `retry_delay_seconds` on the appropriate task(s). | 1 |
-| Landing files | Every response page is written in the format above, with exactly one file per page. | 1 |
-| Resumability | If a run is interrupted, the next run sees no `_LOADED` file, keeps what is in `data/raw/`, and skips pages already on disk instead of starting over. Show this in your README with log excerpts from an interrupted run and its resumed run. Tip: interrupt your first full run partway through (Ctrl-C) and restart it; resuming costs no extra quota. Consider what happens if a crash lands while a page file is half-written: your resume logic should be able to recover from that without re-fetching what it already has (for example, by writing to a temp file and renaming it when complete, or by re-fetching only pages that fail to parse). | 2 |
+- **Pull requests have no date filter.** Pagination stops after the first page whose last PR was updated before the cutoff. A PR created in the window must also have been updated in it.
+- **Primary rate limit.** `X-RateLimit-Remaining` and `X-RateLimit-Reset` are read on every response. When 20 or fewer requests remain, the task logs and sleeps until the reset time. In the full run: `Rate limit: 20 requests left, sleeping 5m 46s until 17:41:28`.
+- **Other errors.**
+  - On a 403 or 429 caused by the secondary rate limit, the code waits the `Retry-After` time, then raises `TransientHTTPError`.
+  - 5xx responses, network errors and truncated JSON also raise `TransientHTTPError`.
+  - The fetch tasks use Prefect `retries=3` with backoff (`retry_delay_seconds=[30, 120, 300]`, with jitter). A `retry_condition_fn` limits retries to transient errors.
+  - Permanent errors such as a 404 fail immediately, with the URL and GitHub's message.
+- **Landing files.** There is exactly one file per response page, at `data/raw/<owner>__<repo>/<endpoint>/page_NNNN.json`. Each holds `repo`, `endpoint`, `url`, `page`, `fetched_at`, `next_url`, and the unmodified `data`.
+- **Resumability.**
+  - If there is no `data/raw/_LOADED` marker, the run resumes: pages already on disk are reused, including their saved `next_url`, so a resumed run gets back to where it stopped without any requests.
+  - Pages are written to a `.tmp` file and renamed, so a crash never leaves a half-written page. A page that fails to parse is deleted and fetched again.
+  - If the `_LOADED` marker exists, everything on disk is already in DuckDB. The run then deletes `data/raw/` and fetches incrementally from the `_load_state` watermarks.
+- **API odometer.** The client counts every request, and the total is logged for each run.
 
-## Task 2: Load to DuckDB — 9 points
+**Interrupted run and its resumed run.** The full run was stopped with Ctrl-C partway through scikit-learn's reviews, then restarted:
 
-Read the landed JSON files in `data/raw/` and load them into raw tables in `packages.duckdb`. `dbt` builds everything downstream from these tables in Task 3.
+```
+Run 1 (flow run polar-crab)
+17:00:11 | extract  | No data/raw yet: first run, fetching the full window
+17:00:35 | fetch    | scikit-learn/scikit-learn commits: 3,340 records in 34 pages (34 fetched, 0 already on disk)
+17:02:10 | fetch    | scikit-learn/scikit-learn pulls: 6,300 records in 63 pages (63 fetched, 0 already on disk)
+17:02:11 | reviews  | scikit-learn/scikit-learn: fetching reviews for 5180 PRs created since 2024-01-01
+17:09:34 | reviews  | scikit-learn/scikit-learn reviews: 1000/5180 PRs done
+^C 17:11:59 | ERROR | Task run 'fetch_reviews-dbf' - Crash detected! Execution was aborted by an interrupt signal.
+17:12:00 | flow     | Finished in state Crashed('Execution was aborted by an interrupt signal.')
 
-**Raw table design.** Create one table per endpoint (`raw_commits`, `raw_pull_requests`, `raw_pr_reviews`, and so on). Each row is **one record** (one commit, one PR, one review), not one page. Each table has a few typed key columns and the full record as JSON:
+Run 2 (flow run heavenly-moth)
+17:12:26 | extract  | No _LOADED marker: resuming, pages already on disk will be skipped
+17:12:26 | fetch    | scikit-learn/scikit-learn commits: 3,340 records in 34 pages (0 fetched, 34 already on disk)
+17:12:26 | fetch    | scikit-learn/scikit-learn pulls: 6,300 records in 63 pages (0 fetched, 63 already on disk)
+17:12:27 | reviews  | scikit-learn/scikit-learn reviews: 1000/5180 PRs done          <- 0.2 s, read from disk
+17:35:46 | extract  | Rate limit: 20 requests left, sleeping 5m 46s until 17:41:28
+17:43:41 | reviews  | scikit-learn/scikit-learn reviews: 18,216 records in 5185 pages (3844 fetched, 1341 already on disk)
+17:57:20 | extract  | API odometer: 5,806 requests this run
+```
 
-| Column | Type | Description |
-| --- | --- | --- |
-| `repo` | VARCHAR | `owner/name` |
-| `id` | VARCHAR or BIGINT | The record's natural key (see below) |
-| `updated_at` | TIMESTAMP | From the record, where it has one |
-| `fetched_at` | TIMESTAMP | From the landing file |
-| `source_file` | VARCHAR | Path of the landing file the row came from |
-| `payload` | JSON | The complete record as returned by GitHub |
+The 1,438 requests made before the interruption were never repeated.
 
-Natural keys: commits → `sha`; PRs → `number`; reviews and releases → `id`. Primary key is `(repo, id)`.
+## Task 2: Load
 
-Leave the remaining fields inside `payload`. Your `dbt` staging models (Task 3) extract the fields you need, so if you later find you need another field you only change a model, not re-fetch from the API.
+There is one table per endpoint (`raw_commits`, `raw_pull_requests`, `raw_pr_reviews`, `raw_releases`), with one row per record.
 
-**Load state.** Keep a `_load_state` table with one row per repo and endpoint, recording the newest `updated_at` loaded and when the load finished. Update it only after every file in `data/raw/` has loaded, and then create the `_LOADED` marker (see *Resume or start fresh?* in Task 1). On the next run, Task 1 reads `_load_state` to set `since` and to decide where to stop paginating. Think of this table as tracking every successful action in this task, so that any hiccup does not require a full restart.
+- **Columns:** `repo`, `id`, `updated_at`, `fetched_at`, `source_file` and `payload` (the full record as JSON). The primary key is `(repo, id)`. The natural keys are `sha` for commits, `number` for PRs, and `id` for reviews and releases.
+- **Loading:** DuckDB's `read_json` reads every page file in one pass, and `unnest` splits each page into one row per record.
+- **Upserts:** rows go in with `INSERT OR REPLACE` on `(repo, id)`. A record that landed twice in one run keeps only its most recently fetched copy.
+- **One transaction:** all four tables and `_load_state` load inside a single transaction, and the `_LOADED` marker is written only after it commits. A failed load rolls back completely.
+- **`_load_state`** has one row per repo and endpoint, with the newest `updated_at` loaded and the time the load finished. Task 1 uses those values as watermarks.
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Raw tables | One table per endpoint, one row per record, with the columns above. Every `dbt` model can be rebuilt from these tables without calling the API. | 3 |
-| Idempotent loads | Loads upsert on `(repo, id)` (e.g. `INSERT OR REPLACE` or `MERGE`), never blind inserts. Running Task 2 twice on the same files produces identical row counts; show both counts in the log. | 3 |
-| Incremental loads | A second flow run requests only records updated since the `_load_state` watermark (review calls only for new or updated PRs), and Task 2 upserts them into the existing tables. Log the request count for a full run and an incremental run. | 3 |
+**Running Task 2 twice on the same files gives identical row counts:**
 
-## Task 3: `dbt` transformations and tests — 12 points
+```
+first load                                                     second load, same files
+raw_commits:       7,531 records, rows      0 -> 7,531         rows  7,531 -> 7,531
+raw_pull_requests: 8,500 records, rows      0 -> 8,500         rows  8,500 -> 8,500
+raw_pr_reviews:   21,787 records, rows      0 -> 21,787        rows 21,787 -> 21,787
+raw_releases:        204 records, rows      0 -> 204           rows    204 -> 204
+```
 
-A `dbt` project in the repository turns raw JSON into tested staging models and marts with precalculated measures. The Prefect flow runs `dbt build` and fails if any model or test fails. This is the only place in the flow where `dbt` runs. Little cleaning is needed; the work is in the derived measures.
+**Request counts:** the full run took **7,244** requests (1,438 before the interruption plus 5,806 after; one landed page file = one request). An incremental run took **13**. An incremental run requests commits from 3 days before the commit watermark (see design decision 2), PRs updated since the PR watermark, and reviews only for new or updated PRs:
 
-A `dbt` Reference is available [here](DBT-REFERENCE.md).
+```
+scikit-learn/scikit-learn: commits since 2026-10-25T13:07:43Z, PRs updated since 2026-10-28T21:40:21Z
+scikit-learn/scikit-learn: fetching reviews for 1 PRs created since 2024-01-01 and updated since 2026-10-28T21:40:21Z
+API odometer: 13 requests this run
+```
 
-Suggested models (students may add more). Field names refer to the GitHub JSON in `payload` (e.g. `payload->>'created_at'`). **Run time** means `max(fetched_at)` in the raw tables, so a rebuild without new data gives the same results. Convert durations with `date_diff('second', start, end) / 3600.0` for hours or `date_diff('day', start, end)` for days.
+## Task 3: dbt models and tests
 
-| Model | Grain | Precalculated columns |
-| --- | --- | --- |
-| `stg_*` | One per raw endpoint | <ul><li>**All models:** cast timestamps with `::TIMESTAMPTZ` (GitHub returns UTC); keep the latest row per `(repo, id)` using `qualify row_number() over (partition by repo, id order by fetched_at desc) = 1`.</li><li>**Bot rule:** `is_bot = user.type = 'Bot' OR user.login LIKE '%[bot]'`. Apply it to the PR author, the reviewer, and the commit author.</li><li>`stg_commits`: `sha`, `author.login` (can be null when the commit email isn't linked to an account; `is_bot` is then false), `committed_at` from `commit.author.date`.</li><li>`stg_pull_requests`: `number`, `user.login`, `state`, `created_at`, `updated_at`, `closed_at`, `merged_at`.</li><li>`stg_pr_reviews`: `id`, `pr_number` (parse the trailing number from `pull_request_url`), `user.login`, `state`, `submitted_at`. Drop `PENDING` reviews; they have no `submitted_at`.</li><li>`stg_releases`: `id`, `tag_name`, `published_at`, `prerelease`. Drop rows where `draft` is true.</li></ul> |
-| `fct_pull_requests` | One row per PR created on or after 2024-01-01 | <ul><li>`is_merged`: `merged_at IS NOT NULL`.</li><li>`is_closed_unmerged`: `state = 'closed' AND merged_at IS NULL`.</li><li>`is_open`: `state = 'open'` (open at run time).</li><li>`first_review_at`: `min(submitted_at)` from `stg_pr_reviews` for this PR, excluding reviews by the PR author and by bots.</li><li>`hours_to_first_review`: from `created_at` to `first_review_at`. NULL if never reviewed.</li><li>`reviewed_within_7d`: `hours_to_first_review <= 168`. False if never reviewed.</li><li>`hours_to_merge`: from `created_at` to `merged_at`. NULL unless merged.</li><li>`hours_to_close`: from `created_at` to `closed_at`, whether merged or not. NULL if open.</li><li>`is_stale`: `is_open AND updated_at < run time − 180 days`.</li><li>`has_approving_review`: any non-author, non-bot review with `state = 'APPROVED'`.</li></ul> |
-| `fct_releases` | One row per published release on or after 2024-01-01 | <ul><li>`days_since_previous`: `date_diff('day', lag(published_at) over (partition by repo order by published_at), published_at)`. Compute the `lag` **before** filtering to the window, so the first release in the window still measures its gap to the release before it.</li><li>`is_prerelease`: `prerelease`.</li></ul> |
-| `mart_repo_monthly` | Repo × month, January 2024 through the run month | <ul><li>Build the month list with `generate_series` (or a date spine) crossed with the three repos, so months with no activity show 0 instead of disappearing.</li><li>Count each event in the month it happened:<ul><li>`prs_opened`: by `date_trunc('month', created_at)`.</li><li>`prs_merged`: by `merged_at`.</li><li>`prs_closed_unmerged`: by `closed_at` where `is_closed_unmerged`.</li></ul></li><li>`merge_ratio`: `prs_merged / (prs_merged + prs_closed_unmerged)`. NULL when the denominator is 0.</li><li>`median_first_review_hours`: `median(hours_to_first_review)` of PRs opened that month (unreviewed PRs are NULL and fall out).</li><li>`median_merge_hours`: `median(hours_to_merge)` of PRs merged that month.</li><li>`commits`: count of `stg_commits` by `date_trunc('month', committed_at)`.</li><li>`active_contributors`: `count(DISTINCT login)` of non-bot PR authors who opened a PR that month.</li><li>`is_partial_month`: true for the run month.</li></ul> |
-| `mart_health_inputs` | One row per repo | <ul><li>One column per metric you score in Task 5, named for the metric. Every column is a rate, share, median, or slope, never a raw count.</li><li>Examples:<ul><li>`commits_per_week`: total commits ÷ (days in window ÷ 7).</li><li>`pct_reviewed_within_7d`: `avg(reviewed_within_7d::INT)` over PRs created at least 7 days before run time.</li><li>`median_hours_to_merge`: from `fct_pull_requests`.</li><li>`commit_trend`: `regr_slope(commits, month_index)` over complete months of `mart_repo_monthly`.</li><li>`releases_per_year`: releases ÷ (days in window ÷ 365.25).</li></ul></li></ul> |
+`dbt build` runs inside the flow (through `PrefectDbtRunner`), and any model or test failure fails the flow. On the current data: **8 models, 27 tests, PASS=35**.
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Staging models | One staging model per raw endpoint with typed columns, deduplication, and bot flagging; the bot rule is documented. | 2 |
-| Fact marts | `fct_pull_requests` and `fct_releases` built with the precalculated durations and flags above. | 3 |
-| Aggregate marts | `mart_repo_monthly` and `mart_health_inputs` feed Tasks 4–6 directly; no downstream task recomputes durations in Python. | 2 |
-| Open items | PRs still open at run time are kept and marked open, never dropped or given a fake close date. The README explains how medians treat them. | 1 |
-| Generic tests | `unique` and `not_null` on every primary key, `relationships` from reviews to pull requests, `accepted_values` on state columns. | 1 |
-| Singular tests | Custom SQL tests assert no PR closed or merged before it was created, and no review submitted before its PR was created. Results print to screen and log. | 2 |
-| Documentation | `schema.yml` describes every mart and column; raw tables are declared as dbt sources. | 1 |
-
-## Task 4: Testing and validation — 9 points
-
-**Task 4 is written in Python and does not run `dbt`.** It runs after Task 3 and uses what Task 3 built as its input. In a Python `@task`, connect to `packages.duckdb` and query the raw tables, staging models, and marts directly with SQL (and pandas or polars if you like), and read the landed JSON files in `data/raw/`. The task confirms that nothing was lost between stages and summarizes the data before modeling. If any check fails, raise an exception so the flow fails.
-
-Task 4 does not repeat Task 3's work. Task 3's `dbt` tests check that each model is internally correct (unique keys, valid states, dates in order). Task 4 checks the pipeline end to end, from landed files to raw tables to staging models, and describes the data.
-
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Completeness checks | For each repo and endpoint, every distinct `(repo, id)` record in `data/raw/` appears in the raw table, and the raw table's row count matches its staging model. Every repo has commits in every complete month of the window (the current, partial month is exempt). Any mismatch fails the task. | 3 |
-| Outlier detection | Scan time to merge and weekly commits for values far outside the typical range (for example, a PR open for years or a week with a burst of automated commits). State the cutoff you used, list the records it flags, and say whether you keep, cap, or drop them, and why. | 3 |
-| Descriptive statistics | Per repo: median and 90th percentile time to first review and time to merge; commits per week; releases per year. Read durations from the marts (do not recompute them). Printed to screen and log. | 3 |
-
-Medians and percentiles are required because these durations are heavily right-skewed; a mean alone earns no credit.
-
-## Task 5: Health modeling and ranking — 14 points
-
-Students build a composite health score from at least four metrics spanning at least three dimensions, then rank the three repos.
-
-| Dimension | Example metrics |
+| Layer | Models |
 | --- | --- |
-| Activity | Commits per week; trend slope over the window |
-| Responsiveness | Median time to first PR review; share of PRs reviewed within 7 days; share of merged PRs with an approving review |
-| Throughput | PRs merged ÷ PRs opened per month; merge rate (merged ÷ closed); median time to merge |
-| Backlog | Open-PR growth rate; share of open PRs with no activity in 180+ days |
-| Release cadence | Releases per year; regularity (coefficient of variation of days between releases) |
-| Contributor base | Active PR authors per quarter; bus factor (fewest authors accounting for 50% of merged PRs) |
+| Staging (views) | `stg_commits`, `stg_pull_requests`, `stg_pr_reviews` (PENDING dropped), `stg_releases` (drafts dropped): typed UTC `timestamptz` columns, latest row per `(repo, id)` with `qualify row_number()`, bot flags |
+| Facts (tables) | `fct_pull_requests` (PRs created on or after 2024-01-01, with flags and durations), `fct_releases` (gap to the previous release, computed *before* filtering to the window) |
+| Marts (tables) | `mart_repo_monthly` (repo × month on a `generate_series` date spine, so empty months show 0), `mart_health_inputs` (one row per repo with the Task 5 metrics) |
 
-Stars and forks measure popularity, not health, and do not count toward the four metrics.
+- **Bot rule** (`macros/window.sql`): an account is a bot when `user.type = 'Bot' OR user.login LIKE '%[bot]'`. It applies to PR authors, reviewers and commit authors. A null user (a commit email not linked to an account, or a deleted account) is not a bot. On this data, the rule catches `dependabot[bot]`, `github-actions[bot]` and `Copilot` (GitHub's AI agent, registered as a Bot account).
+- **First review** means the earliest review not by the PR's author and not by a bot.
+- **Run time** is `max(fetched_at)` across the raw tables, so rebuilding without new data gives identical results. The dbt profile sets the session timezone to UTC, so months and the 180-day stale cutoff are computed in UTC.
+- **Open PRs and medians.** PRs still open at run time (676 of them) are kept, flagged `is_open`, and given NULL `hours_to_merge` and `hours_to_close`, never a fake close date. `median()` ignores NULLs, so **median time to merge describes merged PRs only**, and it understates how long work really waits. The backlog metric `pct_open_stale` covers what that median leaves out. Likewise, never-reviewed PRs drop out of median time to first review, and they count as "not reviewed within 7 days".
+- **Tests:**
+  - generic tests: `unique` and `not_null` on every primary key, `relationships` from reviews to PRs, and `accepted_values` on both state columns
+  - two singular tests: `assert_pr_closed_after_created` and `assert_review_after_pr_created`
+  - every model and column is described in `schema.yml`, and the raw tables are declared as sources
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Metric design | Four or more metrics across three or more dimensions, read from `mart_health_inputs`, each with a written definition and a stated direction (higher or lower is healthier). | 4 |
-| Size normalization | Metrics are normalized so large projects do not win by volume alone (per-contributor rates, ratios, or ranks rather than raw counts). | 3 |
-| Scoring model | Metrics are standardized (z-score, min-max, or rank) and combined with weights the student justifies in writing. | 4 |
-| Trend component | At least one metric captures direction of change (for example, a regression slope over the full window), not only a level. | 2 |
-| Ranking output | A ranked table with score, rank, and per-dimension subscores prints to screen and log and is written back to the database. | 1 |
+## Task 4: Validation (Python, no dbt)
 
-## Task 6: Multi-dimensional plots — 9 points
+**Completeness checks.** Any data loss raises `ValidationError` and fails the flow.
+1. Every distinct `(repo, id)` in the landed JSON files is in its raw table. This is checked for all 12 repo/endpoint pairs, reading the files with Python's `json` module rather than DuckDB.
+2. Raw rows minus the rows staging drops by design (PENDING reviews, draft releases) equal the staging rows. Both dropped counts are 0, so the counts match exactly: 7,531 / 8,501 / 21,787 / 204. GitHub's API returns draft releases only to users with push access, and pending reviews are unsubmitted drafts that GitHub shows only to their author on the website; none appear among the 21,787 reviews.
+3. Every repo has commits in every complete month. All 33 months pass. A complete month with no commits is logged as a warning rather than failing the flow; see design decision 6.
 
-The flow saves at least three plots as PNG to a `plots/` directory, committed to the repository. Each plot shows three or more dimensions at once.
+**Outliers.** All flagged records are **kept**: none are capped or dropped.
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Dimension profile | A radar chart or small-multiples bar chart showing all three repos across every scored dimension. The plot also shows your final ranking, with repos ordered from healthiest to least healthy (for example, in the legend or panel order, labeled with rank and score). | 2 |
-| Trends over time | Monthly small multiples from `mart_repo_monthly` (one panel per metric, one line per repo) covering the full window. | 3 |
-| Relationship plot | A scatter or bubble chart encoding at least three variables (for example, x = time to first review, y = merge rate, size = active contributors, color = repo). | 2 |
-| Presentation | Titles, labeled axes with units, a consistent color per repo across all plots, and a one-paragraph interpretation of each plot in the README. | 2 |
+- **Time to merge.** The cutoff is **merged more than 365 days after opening**. A statistical fence fails on data this skewed: Q3 + 1.5 × IQR on log hours lands at 3–76 years, and on raw hours it flags hundreds of ordinary PRs. This cutoff flags **29 PRs**: 24 from scikit-learn, 5 from plotly.py, none from dask.
 
-## Extended process — 8 points
+  <details><summary>The 29 flagged PRs</summary>
 
-These items separate strong submissions from complete ones.
+  | Repo | PR | Created | Merged | Days |
+  | --- | --- | --- | --- | --- |
+  | scikit-learn | 28464 | 2024-02-19 | 2026-04-06 | 777 |
+  | scikit-learn | 29026 | 2024-05-15 | 2026-04-09 | 694 |
+  | scikit-learn | 28760 | 2024-04-03 | 2026-02-19 | 687 |
+  | scikit-learn | 29532 | 2024-07-21 | 2026-04-09 | 627 |
+  | scikit-learn | 29499 | 2024-07-16 | 2026-04-03 | 626 |
+  | scikit-learn | 29641 | 2024-08-08 | 2026-03-03 | 571 |
+  | scikit-learn | 28043 | 2024-01-02 | 2025-06-26 | 541 |
+  | scikit-learn | 29661 | 2024-08-12 | 2026-01-06 | 512 |
+  | scikit-learn | 30869 | 2025-02-20 | 2026-07-06 | 501 |
+  | scikit-learn | 29155 | 2024-06-01 | 2025-10-06 | 492 |
+  | plotly.py | 5232 | 2025-06-17 | 2026-10-21 | 492 |
+  | scikit-learn | 31413 | 2025-05-22 | 2026-09-22 | 488 |
+  | scikit-learn | 30859 | 2025-02-19 | 2026-05-19 | 454 |
+  | scikit-learn | 28971 | 2024-05-07 | 2025-07-31 | 450 |
+  | scikit-learn | 29097 | 2024-05-24 | 2025-08-12 | 445 |
+  | scikit-learn | 28755 | 2024-04-02 | 2025-06-18 | 442 |
+  | scikit-learn | 29307 | 2024-06-19 | 2025-09-02 | 440 |
+  | scikit-learn | 30508 | 2024-12-18 | 2026-02-23 | 432 |
+  | plotly.py | 5311 | 2025-08-08 | 2026-10-08 | 427 |
+  | plotly.py | 5262 | 2025-07-03 | 2026-09-02 | 426 |
+  | plotly.py | 5310 | 2025-08-07 | 2026-10-07 | 426 |
+  | scikit-learn | 29022 | 2024-05-14 | 2025-07-01 | 413 |
+  | plotly.py | 5285 | 2025-07-18 | 2026-08-31 | 409 |
+  | scikit-learn | 32042 | 2025-08-28 | 2026-10-09 | 407 |
+  | scikit-learn | 31127 | 2025-04-01 | 2026-05-07 | 400 |
+  | scikit-learn | 29310 | 2024-06-20 | 2025-07-25 | 400 |
+  | scikit-learn | 28559 | 2024-03-01 | 2025-03-27 | 391 |
+  | scikit-learn | 30134 | 2024-10-22 | 2025-11-05 | 379 |
+  | scikit-learn | 30751 | 2025-02-02 | 2026-02-06 | 369 |
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| GraphQL ingestion | Rewrite PR and review ingestion against the [**GitHub GraphQL API**](https://docs.github.com/en/graphql) with cursor pagination, tracking the 5,000-point hourly budget from the `rateLimit` field. Log request counts and runtime for REST vs. GraphQL. One GraphQL query can return 100 PRs with their first review, replacing about 100 REST calls. Done early, this cuts a full run from hours to minutes. | 3 |
-| Concurrent fetching | Use Prefect task mapping or async requests to fetch repos in parallel while a shared limiter keeps total usage under the quota. | 2 |
-| Scheduled deployment | A Prefect deployment with a monthly schedule (the 28th) runs the incremental flow; the `DEPLOYMENTS.md` file shows the deployment command and the log of one run you trigger manually from the Prefect UI (the first scheduled run may not occur before the due date). [Read more](DEPLOYMENTS.md). | 2 |
-| API Odometer | Implement an overall tracking mechanism that tracks the total number of API requests per flow run. | 1 |
+  </details>
 
-## Oral interview — 10 points
+- **Weekly commits.** The cutoff is **more than Q3 + 3 × IQR** of a repo's weekly commits (Tukey's "far out" fence). Weeks with zero commits count, so the quartiles reflect quiet weeks. This flags **6 weeks**:
 
-After submission, each student has a 5-minute interview about their own repository. Expect questions about specific parts of your code and the decisions behind them. You are responsible for understanding everything you submit, including any code produced with AI tools.
+  | Repo | Week of | Commits | Bot commits | Authors | Cutoff |
+  | --- | --- | --- | --- | --- | --- |
+  | dask | 2024-01-08 | 80 | 0 | 7 | 42 |
+  | dask | 2024-01-15 | 72 | 0 | 6 | 42 |
+  | dask | 2024-01-29 | 45 | 0 | 8 | 42 |
+  | dask | 2024-03-04 | 43 | 1 | 9 | 42 |
+  | plotly.py | 2024-10-21 | 98 | 0 | 6 | 85 |
+  | scikit-learn | 2025-10-06 | 83 | 0 | 44 | 56 |
 
-| Criterion | Full credit requires | Pts |
-| --- | --- | --- |
-| Code walkthrough | Explains how a piece of code chosen by the interviewer works. | 5 |
-| Design decisions | Justifies a choice they made (for example, metric weights or outlier treatment). | 5 |
+- **Why keep them:**
+  - **They are real events, not errors.** Impossible dates are already rejected by the dbt singular tests. The burst weeks are human commits (0–1 bot commits each; one week had 44 authors, which looks like a sprint).
+  - **Dropping them would flatter the repos that have them.** Slow merges are evidence about health, so removing them would make the slowest repos look better.
+  - **The scores barely move.** Scoring uses medians and shares, which these records hardly change. Without the outliers, median merge time moves by 0–3 hours. `commits_per_week`, a mean, moves the most (dask 9.30 → 7.67), but dask is last on that metric either way.
+  - **Capping would distort the reported 90th percentiles.**
 
-Points earned in other sections may be reduced for any component a student cannot explain.
+**Descriptive statistics**, read from the marts and never recomputed. These are medians and 90th percentiles, because the durations are right-skewed. Times are in hours:
 
-## Point summary
+| Repo | PRs | Review median | Review p90 | Merge median | Merge p90 | Commits/week | Releases/year |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dask | 1,218 | 12.3 | 211.5 | 12.3 | 216.8 | 9.30 | 15.57 |
+| plotly.py | 674 | 16.1 | 693.2 | 40.0 | 1,130.2 | 19.08 | 10.26 |
+| scikit-learn | 5,181 | 12.9 | 274.6 | 35.8 | 838.9 | 22.66 | 5.31 |
 
-| Section | Points | Score |
-| --- | --- | --- |
-| General requirements | 13 |  |
-| Task 1: Extract from GitHub | 16 |  |
-| Task 2: Load to DuckDB | 9 |  |
-| Task 3: `dbt` transformations and tests | 12 |  |
-| Task 4: Testing and validation | 9 |  |
-| Task 5: Health modeling and ranking | 14 |  |
-| Task 6: Multi-dimensional plots | 9 |  |
-| Extended process | 8 |  |
-| Oral interview | 10 |  |
-| **Total** | **100** |  |
+## Task 5: Health score and ranking
 
-## Grading Notes
+**Metrics.** There are ten metrics across six dimensions, all read from `mart_health_inputs`. Every one is a rate, share, median or size-normalized slope, so a big project cannot win by volume alone. Raw volume (`commits_per_week`, `active_contributors_per_quarter`) is left out: scikit-learn has about 6 times dask's contributors, which reflects size, not health.
 
-As discussed in class I will NOT be grading on the following:
+| Dimension (weight) | Metric | Definition | Healthier if |
+| --- | --- | --- | --- |
+| Responsiveness (28.6%) | `median_hours_to_first_review` | Median hours from PR creation to the first review not by the author or a bot | lower |
+| | `pct_reviewed_within_7d` | Share of PRs (opened 7+ days before run time) reviewed within 7 days | higher |
+| | `pct_merged_with_approval` | Share of merged PRs with an approving non-author, non-bot review | higher |
+| Contributor base (23.8%) | `top_author_share` | Share of merged PRs written by the most prolific non-bot author | lower |
+| Activity (19.0%) | `commit_trend_pct` | **Trend:** regression slope of monthly commits over complete months ÷ average monthly commits | higher |
+| Release cadence (14.3%) | `releases_per_year` | Published releases per year of the window | higher |
+| | `release_gap_cv` | Regularity: coefficient of variation of days between releases | lower |
+| Backlog (9.5%) | `pct_open_stale` | Share of open PRs with no activity in 180+ days | lower |
+| Throughput (4.8%) | `merge_rate` | Merged ÷ (merged + closed unmerged) | higher |
+| | `median_hours_to_merge` | Median hours from PR creation to merge | lower |
 
-- Speed/latency of your solution. Fast is great but unnecessary in this context.
-- Optimization. It should get the job done, even if there are more refined ways to structure it.
-- The final ranking itself. There is no correct order; grading is based on your metric definitions and weight justification.
-- Exact record counts. The window grows with each run and GitHub data shifts over time, so your counts will not match other students' exactly. Counts must only reconcile within your own pipeline (Task 4).
-- Library and style choices beyond the required tools. `requests` vs. `httpx`, pandas vs. polars, matplotlib vs. plotly, sync vs. async, and formatting are your call, as long as Prefect, DuckDB, and `dbt` are used as specified.
+**Trend component.** `commit_trend_pct` captures direction of change, not just level. It is the regression slope over all complete months, divided by the repo's average month so that repos of different sizes are comparable. Dask is losing about 7.5% of an average month's commits every month. The other two repos are close to flat (about −1%).
 
-## Reference
+**Scoring.**
+1. **Scale each metric across the three repos with min-max.** Metrics where lower is healthier are flipped first, so best = 1 and worst = 0.
+2. **Average** a dimension's metrics to get its subscore.
+3. **Weight** the subscores and add them to get the health score.
 
-[**GitHub API Documentation**](https://docs.github.com/en/rest?apiVersion=2026-03-10)
-- [Commits](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10)
-- [Pull Requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10)
-- [PR Reviews](https://docs.github.com/en/rest/pulls/reviews?apiVersion=2026-03-10) | [Sample Code](https://github.com/uvasds-systems/ds3022/blob/main/04_apis/09_github_pr_vals.py)
-- [Releases](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10)
+**Why min-max:**
+- It keeps proportional spacing. The middle repo lands where it falls between best and worst, whereas ranks would put a full step between near-ties.
+- It gives an interpretable 0–1 scale.
 
-Other:
-- [GitHub Pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api) | [Sample Code](https://github.com/uvasds-systems/ds3022/blob/main/04_apis/05_pagination.py)
-- [GitHub Ratelimits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) | [Sample Code](https://github.com/uvasds-systems/ds3022/blob/main/04_apis/07_github_api_limits.py)
-- [GitHub GraphQL](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql) | [Sample Code](https://github.com/uvasds-systems/ds3022/blob/main/04_apis/08_github_graphql_api.py)
-- [GitHub GraphQL Rate Limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
-- [Prefect Documentation](https://docs.prefect.io/v3/get-started)
-- [DBT Documentation](https://docs.getdbt.com/docs/introduction)
-- [dbt DuckDB Adapter Setup](https://docs.getdbt.com/docs/core/connect-data-platform/duckdb-setup)
+Its known cost is that it stretches every metric to the full 0–1 range, even when the repos barely differ. For example, `pct_reviewed_within_7d` spans only 55–64%. That is acceptable here for three reasons:
+- **The stretched gaps are real, not noise.** scikit-learn's 64.2% ± 1.3 points is clearly above dask's 56.3% ± 2.8 and plotly.py's 55.3% ± 3.8.
+- **Statistical ties stay close.** dask and plotly.py score 0.11 and 0.00 on that metric.
+- **The ranking doesn't depend on it.** The sensitivity check below shows first place holds under z-score and rank scaling too.
 
+Each run logs every metric's spread, so the effect is visible.
+
+**Why these weights.** They are **rank-sum weights**: dimension *k* of *n* = 6 gets (*n* − *k* + 1) ÷ 21. The order comes from [ASSESSING-HEALTH.md](ASSESSING-HEALTH.md), whose list is ordered by importance (it "ranks last" raw volume metrics):
+1. maintainer responsiveness
+2. bus factor / contributor diversity
+3. recency of activity
+4. release practices
+5. PR backlog
+6. PR acceptance
+
+This takes the weights from a cited ordering with a standard formula, rather than hand-picked numbers ("why 15% and not 17%?") or equal weights (which ignore the document's priorities). Its assumption is equal steps between ranks.
+
+The low throughput weight is also sensible on its own terms. Merge rate and merge time confuse rigor with health: scikit-learn merges slowest and rejects the most, yet 98.8% of its merged PRs have an approving review.
+
+**Ranking** (also written to DuckDB as `health_ranking`, with per-metric scores in `health_metric_scores`):
+
+| Rank | Repo | Score | Responsiveness | Contributor base | Activity | Release cadence | Backlog | Throughput |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | scikit-learn | 0.774 | 0.946 | 1.000 | 1.000 | 0.500 | 0.000 | 0.075 |
+| 2 | plotly.py | 0.460 | 0.231 | 0.000 | 0.978 | 0.692 | 1.000 | 0.281 |
+| 3 | dask | 0.367 | 0.369 | 0.317 | 0.000 | 0.500 | 0.708 | 1.000 |
+
+**Sensitivity check** (logged on every run):
+- **scikit-learn is first in all 10 scenarios:** min-max, z-score or rank scaling; rank-sum or equal weights; and with each dimension removed in turn. That includes removing contributor base, so it is not winning on size.
+- **plotly.py and dask swap** only under rank scaling or with activity removed. Their order rests on dask's declining commit trend.
+
+## Task 6: Plots
+
+All three plots use one fixed color per repo: scikit-learn blue, plotly.py aqua, dask orange. The palette was checked for color-vision deficiency. Every plot also has a legend and direct labels, so identity never depends on color alone.
+
+![Dimension profile](plots/1_dimension_profile.png)
+
+**Dimension profile.** The three panels are in rank order, each titled with its rank and score, and show the six dimension subscores with their weights. No repo is best at everything; the ranking comes from *which* dimensions each repo wins.
+- **scikit-learn** is best or near-best on the three heaviest dimensions: responsiveness, contributor base and activity trend, which together are 71% of the weight. It is worst on backlog and throughput.
+- **dask** is nearly the mirror image. It merges fastest and most often, but scores worst on activity trend and low on contributor base.
+- **plotly.py** sits in between. It is best on backlog but worst on contributor base, where a single author wrote 34% of its merged PRs.
+
+The pattern suggests a trade-off between rigor and speed. scikit-learn's slow, selective merging comes with near-universal approving reviews, while dask's fast merging comes from a small, shrinking core.
+
+![Monthly trends](plots/2_monthly_trends.png)
+
+**Monthly trends.** There is one panel per metric from `mart_repo_monthly`, with a line per repo over January 2024 to October 2026. October 2026 is partial and drawn as a hollow marker.
+- **dask's decline:** commits fell from over 200 a month in early 2024 to almost none by autumn 2026, and its monthly merge ratio collapsed in the last two complete months. That is the activity trend driving its last place.
+- **scikit-learn's rising rejections:** PRs closed without merging grew from about 20 to about 80 a month while its merge ratio drifted from about 85% to about 50%. Active contributors and PRs opened stayed high or grew, so this looks like a growing volume of contributions it declines rather than a slowdown.
+- **The review-time panels** (log scale) are steady for scikit-learn and spiky for the two smaller repos. Their monthly medians rest on few PRs, which is why the score uses whole-window medians instead.
+
+![Review speed vs. merge ratio](plots/3_review_vs_merge.png)
+
+**Review speed vs. merge ratio.** Each bubble is one repo-month:
+- x: median hours to first review (log scale)
+- y: merge ratio
+- size: active contributors
+- color: repo
+
+Diamonds mark each repo's whole-window values. There is no simple "faster review, more merges" relationship. The overall diamonds sit within a few hours of each other on review speed, but range from 70% to 87% on merge ratio. What separates the repos is consistency:
+- scikit-learn's large bubbles cluster tightly between about 5 and 30 hours.
+- dask's and plotly.py's small bubbles spread from under an hour to hundreds of hours. Some months they respond almost instantly, and other months not at all, which is what a project looks like when it relies on two or three people.
+
+## Design decisions
+
+These are the places where the implementation deliberately reads the rubric's wording differently, and why:
+
+1. **Review landing files are `reviews/pr_<number>_page_NNNN.json`.** Reviews are fetched one PR at a time, so the plain `page_NNNN.json` pattern would collide. Each file also stores a `next_url` field (from the `Link` header), so a resumed run can follow its saved pages without any API calls. The `data` body is unmodified.
+2. **`updated_at` for commits, reviews and releases** uses the commit date, `submitted_at` and `published_at`. Only PRs carry a real `updated_at`, and Task 1 needs a commit timestamp from `_load_state` to set `since`. Commits are re-read from 3 days before their watermark, because a commit is dated when it was written, not when it reached the default branch. PRs need no overlap.
+3. **Staging columns are renamed** (`pr_number`, `author_login`, …) and given combined keys (`pr_key = repo#number`, `commit_key`), because PR numbers repeat across repos and dbt's `unique` and `relationships` tests take one column.
+4. **`mart_health_inputs` has three unscored columns:**
+   - `commits_per_week`, used by Task 4, and `commit_trend`, the raw slope; both are the rubric's own examples
+   - `active_contributors_per_quarter`, a per-quarter rate
+
+   None is a raw count.
+5. **The raw-to-staging check subtracts by-design drops.** The rubric requires staging to drop PENDING reviews and drafts, so it is raw rows minus those rows that must equal staging. Both counts are 0 for this token, so the totals match exactly.
+6. **An empty complete month warns instead of failing.** Task 1 always pages to the last page, so a complete month with no commits means the repo was inactive, not that data was lost. For example, dask had no October 2026 commits as of the 28th. Failing would stop the pipeline on real data. The data-loss checks (1 and 2 above) still fail the flow.
+7. **Contributor base is scored with `top_author_share`, not bus factor.** The rubric's bus factor (the fewest authors making up 50% of merged PRs) is a raw count, which `mart_health_inputs` must not hold. Dividing it by contributor count inverts its meaning: scikit-learn's 568 mostly one-time authors would make it look the most fragile. The top author's share measures the same dependence on a few people and orders the repos the same way. Bus factor (scikit-learn 8, dask 3, plotly.py 2) is still logged as context.
+
+**Known noise:** after a run that includes dbt, Python may print `nanobind: leaked ...` lines as it exits. They come from DuckDB objects that dbt-duckdb keeps cached until the program ends. The flow has already finished `Completed` by then, the exit code is 0, and no results are affected.
+
+## Extended items
+
+| Item | Status |
+| --- | --- |
+| API odometer | Done: each flow run logs its total, e.g. `API odometer: 5,806 requests this run` for the resumed full run and `13` for an incremental run. The interrupted first run ended before its odometer line; counting its landed pages (one per request) gives 1,438, so 7,244 in total. |
+| GraphQL ingestion | Not attempted |
+| Concurrent fetching | Not attempted |
+| Scheduled deployment | Not attempted |
