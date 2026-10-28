@@ -23,6 +23,7 @@ from pipeline.github import (
 )
 from pipeline.load import load_all
 from pipeline.logs import task_logger
+from pipeline.scoring import run_scoring
 from pipeline.state import read_watermarks
 from pipeline.validate import run_validation
 
@@ -302,9 +303,11 @@ def validate() -> dict:
 
 
 @task
-def score() -> None:
-    """Task 5: composite health score and ranking."""
-    task_logger("score").info("Task 5 (score) not implemented yet")
+def score() -> list[dict]:
+    """Task 5: composite health score and ranking, written back as health_ranking."""
+    logger = task_logger("score")
+    with duckdb.connect(str(DB_PATH)) as con:
+        return run_scoring(con, logger).to_dict(orient="records")
 
 
 @task
