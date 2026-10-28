@@ -4,8 +4,10 @@ import logging
 from datetime import UTC, datetime
 
 import duckdb
+import pandas as pd
 import pytest
 
+import pipeline.validate as validate
 from pipeline.github import write_page
 from pipeline.load import create_tables
 from pipeline.validate import (
@@ -75,3 +77,16 @@ def test_run_validation_raises_on_any_failure(con, tmp_path):
     land(tmp_path, "pulls", [{"number": 99}])
     with pytest.raises(ValidationError, match="1 completeness check"):
         run_validation(con, tmp_path, datetime(2024, 1, 1, tzinfo=UTC), LOGGER)
+
+
+def test_empty_month_warns_without_failing(con, tmp_path, monkeypatch, caplog):
+    # Skip the outlier and statistics steps, which need the full dbt marts
+    for name in ("merge_outliers", "weekly_commit_outliers", "descriptive_stats"):
+        monkeypatch.setattr(validate, name, lambda *args: pd.DataFrame())
+    con.execute("update mart_repo_monthly set commits = 0 where month = date '2026-09-01'")
+
+    with caplog.at_level(logging.WARNING):
+        report = run_validation(con, tmp_path, datetime(2024, 1, 1, tzinfo=UTC), LOGGER)
+
+    assert report["empty_commit_months"] == ["o/r has no commits in 2026-09"]
+    assert "o/r has no commits in 2026-09" in caplog.text

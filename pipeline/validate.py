@@ -114,7 +114,13 @@ def check_raw_vs_staging(con: duckdb.DuckDBPyConnection, logger: Logger) -> list
 
 
 def check_monthly_commits(con: duckdb.DuckDBPyConnection, logger: Logger) -> list[str]:
-    """Every repo needs commits in every complete month (the run month is exempt)."""
+    """Complete months (the run month is exempt) in which a repo has no commits.
+
+    These are warnings, not failures: Task 1 always paginates to the last page,
+    so an empty complete month means GitHub returned no commits, i.e. the repo
+    was genuinely inactive, not that data was lost. The data-loss checks above
+    (files -> raw, raw -> staging) still fail the flow.
+    """
     empty = con.execute(
         """select repo, strftime(month, '%Y-%m') from mart_repo_monthly
            where not is_partial_month and commits = 0 order by repo, month"""
@@ -258,24 +264,31 @@ def descriptive_stats(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.Data
 def run_validation(
     con: duckdb.DuckDBPyConnection, raw_dir: Path, window_start: datetime, logger: Logger
 ) -> dict:
-    """Run every check; raise ValidationError listing all failures before describing data."""
-    failures = (
-        check_files_in_raw(con, raw_dir, logger)
-        + check_raw_vs_staging(con, logger)
-        + check_monthly_commits(con, logger)
-    )
+    """Run every check; raise ValidationError on data loss before describing data."""
+    failures = check_files_in_raw(con, raw_dir, logger) + check_raw_vs_staging(con, logger)
     if failures:
         for failure in failures:
             logger.error("Completeness check failed: %s", failure)
         raise ValidationError(
             f"{len(failures)} completeness check(s) failed: " + "; ".join(failures)
         )
-    logger.info("All completeness checks passed")
+    logger.info("Data-loss checks passed: files -> raw tables -> staging models reconcile")
+
+    empty_months = check_monthly_commits(con, logger)
+    for empty in empty_months:
+        logger.warning(
+            "WARNING: %s. Not failing the flow: an empty complete month means the repo was"
+            " inactive (GitHub returned no commits), not that data was lost.",
+            empty,
+        )
+    if not empty_months:
+        logger.info("Every repo has commits in every complete month")
 
     n_merge = len(merge_outliers(con, logger))
     n_weekly = len(weekly_commit_outliers(con, window_start, logger))
     logger.info(OUTLIER_DECISION)
     return {
+        "empty_commit_months": empty_months,
         "merge_outliers": n_merge,
         "weekly_commit_outliers": n_weekly,
         "stats": descriptive_stats(con, logger).to_dict(orient="records"),
