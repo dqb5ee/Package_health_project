@@ -19,7 +19,7 @@ models:
       - name: author_login
         description: GitHub login of the commit author; null if the email is not linked to an account.
       - name: is_bot
-        description: Bot rule applied to the commit author.
+        description: "Bot rule applied to the commit author: user.type = 'Bot' OR user.login LIKE '%[bot]'; false when the user is null."
       - name: committed_at
         description: commit.author.date (UTC).
       - name: fetched_at
@@ -38,7 +38,7 @@ models:
       - name: author_login
         description: Login of the PR author.
       - name: is_bot
-        description: Bot rule applied to the PR author.
+        description: "Bot rule applied to the PR author: user.type = 'Bot' OR user.login LIKE '%[bot]'; false when the user is null."
       - name: state
         description: open or closed (merged PRs are closed).
         data_tests:
@@ -79,7 +79,7 @@ models:
       - name: reviewer_login
         description: Login of the reviewer; null for deleted accounts.
       - name: is_bot
-        description: Bot rule applied to the reviewer.
+        description: "Bot rule applied to the reviewer: user.type = 'Bot' OR user.login LIKE '%[bot]'; false when the user is null."
       - name: state
         description: Review outcome.
         data_tests:
