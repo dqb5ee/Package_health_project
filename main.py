@@ -7,6 +7,8 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import duckdb
+from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from prefect import flow, task
 from prefect.blocks.system import Secret
 from prefect.cache_policies import NO_CACHE
@@ -22,6 +24,7 @@ from pipeline.github import (
 from pipeline.load import load_all
 from pipeline.logs import task_logger
 from pipeline.state import read_watermarks
+from pipeline.validate import run_validation
 
 # --- configuration -----------------------------------------------------------
 
@@ -243,6 +246,19 @@ def load() -> dict[str, int]:
     return counts
 
 
+def close_dbt_duckdb_connection() -> None:
+    """Close the DuckDB connection dbt-duckdb keeps open in this process.
+
+    dbt runs in-process, and dbt-duckdb caches its connection on a class attribute
+    after the build; while it is open, Task 4 cannot open the database read-only.
+    Its close_all_connections() only drops the reference, so close it explicitly.
+    """
+    env = DuckDBConnectionManager._ENV
+    if env is not None:
+        env.close()
+    DuckDBConnectionManager.close_all_connections()
+
+
 @task
 def dbt_build() -> dict[str, int]:
     """Task 3: run `dbt build` (staging, facts, marts, tests); fail on any error."""
@@ -259,7 +275,10 @@ def dbt_build() -> dict[str, int]:
         str(DBT_LOG_DIR),  # dbt's own log: logs/dbt/dbt.log
     ]
     logger.info("Running dbt %s", " ".join(args))
-    result = runner.invoke(args)  # raises if any model or test fails
+    try:
+        result = runner.invoke(args)  # raises if any model or test fails
+    finally:
+        close_dbt_duckdb_connection()
 
     # Mirror each model and test result into logs/dbt_build.log
     statuses = Counter()
@@ -272,9 +291,14 @@ def dbt_build() -> dict[str, int]:
 
 
 @task
-def validate() -> None:
-    """Task 4: completeness checks, outliers, and descriptive statistics in Python."""
-    task_logger("validate").info("Task 4 (validate) not implemented yet")
+def validate() -> dict:
+    """Task 4: completeness checks, outliers, and descriptive statistics in Python.
+
+    Raises ValidationError (failing the flow) if data was lost between stages.
+    """
+    logger = task_logger("validate")
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        return run_validation(con, RAW_DIR, WINDOW_START, logger)
 
 
 @task
