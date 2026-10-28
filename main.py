@@ -1,7 +1,267 @@
-# put your prefect flow here
+"""Open Source Package Health pipeline: GitHub -> JSON -> DuckDB -> dbt -> score -> plots."""
+
+import json
+import os
+import shutil
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from prefect import flow, task
+from prefect.blocks.system import Secret
+from prefect.cache_policies import NO_CACHE
+
+from pipeline.github import (
+    API_URL,
+    PER_PAGE,
+    GitHubClient,
+    TransientHTTPError,
+    fetch_paginated,
+)
+from pipeline.logs import task_logger
+from pipeline.state import read_watermarks
+
+# --- configuration -----------------------------------------------------------
+
+PROJECT_DIR = Path(__file__).resolve().parent
+RAW_DIR = PROJECT_DIR / "data" / "raw"
+LOADED_MARKER = RAW_DIR / "_LOADED"
+DB_PATH = PROJECT_DIR / "packages.duckdb"
+PLOTS_DIR = PROJECT_DIR / "plots"
+
+# Package set B. PIPELINE_REPOS / PIPELINE_START override these for small dev runs.
+DEFAULT_REPOS = "scikit-learn/scikit-learn,dask/dask,plotly/plotly.py"
+REPOS = [r.strip() for r in os.environ.get("PIPELINE_REPOS", DEFAULT_REPOS).split(",")]
+WINDOW_START = datetime.fromisoformat(
+    os.environ.get("PIPELINE_START", "2024-01-01")
+).replace(tzinfo=UTC)
+# Re-read a few days before each watermark: commits are dated when written, not
+# when merged, so a late-merged commit can predate the previous run.
+INCREMENTAL_OVERLAP = timedelta(days=3)
+
+SECRET_BLOCK = "dqb5ee-pat"  # Prefect Secret block used by the deployment
 
 
-# please give your main @flow a name identifiable with your computing ID, such as the example below
-# this will help instructional staff find and review your logs in the prefect server.
-@flow(name="mst3k-package-health-flow")
-    pass
+def get_github_token() -> str:
+    """Read the GitHub PAT from $GH_PAT, falling back to the Prefect Secret block."""
+    token = os.environ.get("GH_PAT")
+    if token:
+        return token
+    try:
+        return Secret.load(SECRET_BLOCK).get()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"No GitHub token: set GH_PAT or create the Prefect Secret block '{SECRET_BLOCK}'"
+        ) from exc
+
+
+def repo_dir(repo: str) -> Path:
+    return RAW_DIR / repo.replace("/", "__")
+
+
+def iso(ts: datetime) -> str:
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_ts(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+# --- Task 1: extract ---------------------------------------------------------
+
+
+def is_transient(task, task_run, state) -> bool:
+    """Prefect retry condition: retry only errors a later attempt can fix."""
+    return isinstance(state.result(raise_on_failure=False), TransientHTTPError)
+
+
+# Retrying a fetch task is cheap: pages already on disk are skipped, so a retry
+# resumes from the page that failed. NO_CACHE because the client isn't hashable.
+FETCH_RETRIES = {
+    "retries": 3,
+    "retry_delay_seconds": [30, 120, 300],
+    "retry_jitter_factor": 0.2,
+    "retry_condition_fn": is_transient,
+    "cache_policy": NO_CACHE,
+}
+
+
+def log_summary(repo: str, endpoint: str, summary: dict) -> None:
+    task_logger("extract").info(
+        "%s %s: %s records in %s pages (%s fetched, %s already on disk)",
+        repo,
+        endpoint,
+        f"{summary['records']:,}",
+        summary["pages"],
+        summary["fetched"],
+        summary["skipped"],
+    )
+
+
+@task(**FETCH_RETRIES)
+def fetch_endpoint(
+    client: GitHubClient,
+    repo: str,
+    endpoint: str,
+    url: str,
+    stop_before: datetime | None = None,
+) -> dict:
+    """Fetch every page of one endpoint for one repo."""
+    stop = None
+    if stop_before:
+        # PRs arrive newest-updated first; once a page ends before the cutoff, so does the rest
+        def stop(records: list) -> bool:
+            return bool(records) and parse_ts(records[-1]["updated_at"]) < stop_before
+
+    summary = fetch_paginated(
+        client, repo, endpoint, url, repo_dir(repo) / endpoint, stop=stop
+    )
+    log_summary(repo, endpoint, summary)
+    return summary
+
+
+def prs_created_since(pulls_dir: Path, since: datetime) -> list[int]:
+    """PR numbers in the landed pulls pages created on or after `since`."""
+    numbers = set()
+    for path in sorted(pulls_dir.glob("page_*.json")):
+        for pr in json.loads(path.read_text())["data"]:
+            if parse_ts(pr["created_at"]) >= since:
+                numbers.add(pr["number"])
+    return sorted(numbers)
+
+
+@task(**FETCH_RETRIES)
+def fetch_reviews(client: GitHubClient, repo: str) -> dict:
+    """Fetch reviews for every landed PR created in the window, merged or not."""
+    logger = task_logger("extract")
+    numbers = prs_created_since(repo_dir(repo) / "pulls", WINDOW_START)
+    logger.info(
+        "%s: fetching reviews for %s PRs created since %s",
+        repo,
+        len(numbers),
+        WINDOW_START.date(),
+    )
+    totals = Counter()
+    for i, number in enumerate(numbers, start=1):
+        url = f"{API_URL}/repos/{repo}/pulls/{number}/reviews?per_page={PER_PAGE}"
+        out_dir = repo_dir(repo) / "reviews"
+        totals.update(
+            fetch_paginated(
+                client, repo, "reviews", url, out_dir, prefix=f"pr_{number}_"
+            )
+        )
+        if i % 500 == 0:
+            logger.info("%s reviews: %s/%s PRs done", repo, i, len(numbers))
+    summary = {key: totals[key] for key in ("pages", "records", "fetched", "skipped")}
+    log_summary(repo, "reviews", summary)
+    return summary
+
+
+@task
+def extract() -> dict:
+    """Task 1: fetch commits, PRs, reviews, and releases to data/raw/*.json."""
+    logger = task_logger("extract")
+    if LOADED_MARKER.exists():
+        logger.info("Found _LOADED: everything on disk is in DuckDB, so starting fresh")
+        shutil.rmtree(RAW_DIR)
+    elif RAW_DIR.exists():
+        logger.info(
+            "No _LOADED marker: resuming, pages already on disk will be skipped"
+        )
+    else:
+        logger.info("No data/raw yet: first run, fetching the full window")
+
+    watermarks = read_watermarks(DB_PATH)
+
+    def start_for(repo: str, endpoint: str) -> datetime:
+        """Window start on a first run; just before the last load's watermark after."""
+        if (repo, endpoint) not in watermarks:
+            return WINDOW_START
+        return max(watermarks[(repo, endpoint)] - INCREMENTAL_OVERLAP, WINDOW_START)
+
+    client = GitHubClient(get_github_token(), logger)
+    summaries = {}
+    for repo in REPOS:
+        base = f"{API_URL}/repos/{repo}"
+        commits_since, pulls_since = (
+            start_for(repo, "commits"),
+            start_for(repo, "pulls"),
+        )
+        logger.info(
+            "%s: commits since %s, PRs updated since %s",
+            repo,
+            iso(commits_since),
+            iso(pulls_since),
+        )
+
+        summaries[f"{repo} commits"] = fetch_endpoint(
+            client,
+            repo,
+            "commits",
+            f"{base}/commits?since={iso(commits_since)}&per_page={PER_PAGE}",
+        )
+        summaries[f"{repo} pulls"] = fetch_endpoint(
+            client,
+            repo,
+            "pulls",
+            f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
+            stop_before=pulls_since,
+        )
+        summaries[f"{repo} reviews"] = fetch_reviews(client, repo)
+        summaries[f"{repo} releases"] = fetch_endpoint(
+            client, repo, "releases", f"{base}/releases?per_page={PER_PAGE}"
+        )
+
+    logger.info("API odometer: %s requests this run", f"{client.requests:,}")
+    return {"requests": client.requests, "endpoints": summaries}
+
+
+@task
+def load() -> None:
+    """Task 2: upsert landed JSON into raw_* tables in packages.duckdb."""
+    task_logger("load").info("Task 2 (load) not implemented yet")
+
+
+@task
+def dbt_build() -> None:
+    """Task 3: run `dbt build` (staging, facts, marts, tests)."""
+    task_logger("dbt_build").info("Task 3 (dbt build) not implemented yet")
+
+
+@task
+def validate() -> None:
+    """Task 4: completeness checks, outliers, and descriptive statistics in Python."""
+    task_logger("validate").info("Task 4 (validate) not implemented yet")
+
+
+@task
+def score() -> None:
+    """Task 5: composite health score and ranking."""
+    task_logger("score").info("Task 5 (score) not implemented yet")
+
+
+@task
+def plot() -> None:
+    """Task 6: save multi-dimensional plots to plots/."""
+    task_logger("plot").info("Task 6 (plot) not implemented yet")
+
+
+# --- flow --------------------------------------------------------------------
+
+
+@flow(name="dqb5ee-package-health-flow")
+def package_health_flow() -> None:
+    """Run the six pipeline tasks in order."""
+    logger = task_logger("flow")
+    logger.info("Repos: %s | window start: %s", ", ".join(REPOS), WINDOW_START.date())
+    extract()
+    load()
+    dbt_build()
+    validate()
+    score()
+    plot()
+    logger.info("Flow complete")
+
+
+if __name__ == "__main__":
+    package_health_flow()

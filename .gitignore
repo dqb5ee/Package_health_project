@@ -1,3 +1,27 @@
 storage*
 github*
+!pipeline/github.py
 CLAUDE.md
+
+# pipeline data and outputs
+data/
+*.duckdb
+*.duckdb.wal
+logs/
+*.log
+
+# dbt artifacts
+target/
+dbt_packages/
+.user.yml
+
+# python / environments
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.DS_Store
