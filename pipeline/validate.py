@@ -20,6 +20,15 @@ Logger = logging.Logger | logging.LoggerAdapter
 MERGE_CUTOFF_DAYS = 365  # a PR merged more than a year after it was opened
 WEEKLY_IQR_K = 3.0  # Tukey's "far out" fence: Q3 + 3 * IQR
 
+OUTLIER_DECISION = (
+    "Outlier treatment: KEEP all flagged records (no capping or dropping). They are real "
+    "events, not errors: impossible dates are already rejected by the dbt singular tests, "
+    "and the flagged weeks are human commits (see bot_commits). Slow merges are evidence "
+    "about health, so dropping them would flatter the repos that have them. Scoring uses "
+    "medians and shares, which these records barely move (see the with/without tables); "
+    "capping would also distort the reported 90th percentiles."
+)
+
 # raw table -> staging model, and the raw rows staging drops on purpose
 STAGING = {
     "raw_commits": ("stg_commits", "false"),
@@ -263,8 +272,11 @@ def run_validation(
         )
     logger.info("All completeness checks passed")
 
+    n_merge = len(merge_outliers(con, logger))
+    n_weekly = len(weekly_commit_outliers(con, window_start, logger))
+    logger.info(OUTLIER_DECISION)
     return {
-        "merge_outliers": len(merge_outliers(con, logger)),
-        "weekly_commit_outliers": len(weekly_commit_outliers(con, window_start, logger)),
+        "merge_outliers": n_merge,
+        "weekly_commit_outliers": n_weekly,
         "stats": descriptive_stats(con, logger).to_dict(orient="records"),
     }
