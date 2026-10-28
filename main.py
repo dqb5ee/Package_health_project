@@ -23,6 +23,7 @@ from pipeline.github import (
 )
 from pipeline.load import load_all
 from pipeline.logs import task_logger
+from pipeline.plots import make_plots
 from pipeline.scoring import run_scoring
 from pipeline.state import read_watermarks
 from pipeline.validate import run_validation
@@ -311,9 +312,14 @@ def score() -> list[dict]:
 
 
 @task
-def plot() -> None:
-    """Task 6: save multi-dimensional plots to plots/."""
-    task_logger("plot").info("Task 6 (plot) not implemented yet")
+def plot() -> list[str]:
+    """Task 6: save the three multi-dimensional plots to plots/ as PNG."""
+    logger = task_logger("plot")
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        paths = make_plots(con, PLOTS_DIR)
+    for path in paths:
+        logger.info("Saved %s", path.relative_to(PROJECT_DIR))
+    return [str(path) for path in paths]
 
 
 # --- flow --------------------------------------------------------------------
