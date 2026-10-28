@@ -18,23 +18,28 @@ from pipeline.github import (
     TransientHTTPError,
     fetch_paginated,
 )
+from pipeline.load import load_all
 from pipeline.logs import task_logger
 from pipeline.state import read_watermarks
 
 # --- configuration -----------------------------------------------------------
 
 PROJECT_DIR = Path(__file__).resolve().parent
-RAW_DIR = PROJECT_DIR / "data" / "raw"
+# PIPELINE_DATA_DIR points a dev run at a separate folder holding raw/ and its own database
+DEV_DATA_DIR = os.environ.get("PIPELINE_DATA_DIR")
+RAW_DIR = Path(DEV_DATA_DIR) / "raw" if DEV_DATA_DIR else PROJECT_DIR / "data" / "raw"
+DB_PATH = (
+    Path(DEV_DATA_DIR) / "packages.duckdb" if DEV_DATA_DIR else PROJECT_DIR / "packages.duckdb"
+)
 LOADED_MARKER = RAW_DIR / "_LOADED"
-DB_PATH = PROJECT_DIR / "packages.duckdb"
 PLOTS_DIR = PROJECT_DIR / "plots"
 
 # Package set B. PIPELINE_REPOS / PIPELINE_START override these for small dev runs.
 DEFAULT_REPOS = "scikit-learn/scikit-learn,dask/dask,plotly/plotly.py"
 REPOS = [r.strip() for r in os.environ.get("PIPELINE_REPOS", DEFAULT_REPOS).split(",")]
-WINDOW_START = datetime.fromisoformat(
-    os.environ.get("PIPELINE_START", "2024-01-01")
-).replace(tzinfo=UTC)
+WINDOW_START = datetime.fromisoformat(os.environ.get("PIPELINE_START", "2024-01-01")).replace(
+    tzinfo=UTC
+)
 # Re-read a few days before each watermark: commits are dated when written, not
 # when merged, so a late-merged commit can predate the previous run.
 INCREMENTAL_OVERLAP = timedelta(days=3)
@@ -113,9 +118,7 @@ def fetch_endpoint(
         def stop(records: list) -> bool:
             return bool(records) and parse_ts(records[-1]["updated_at"]) < stop_before
 
-    summary = fetch_paginated(
-        client, repo, endpoint, url, repo_dir(repo) / endpoint, stop=stop
-    )
+    summary = fetch_paginated(client, repo, endpoint, url, repo_dir(repo) / endpoint, stop=stop)
     log_summary(repo, endpoint, summary)
     return summary
 
@@ -146,9 +149,7 @@ def fetch_reviews(client: GitHubClient, repo: str) -> dict:
         url = f"{API_URL}/repos/{repo}/pulls/{number}/reviews?per_page={PER_PAGE}"
         out_dir = repo_dir(repo) / "reviews"
         totals.update(
-            fetch_paginated(
-                client, repo, "reviews", url, out_dir, prefix=f"pr_{number}_"
-            )
+            fetch_paginated(client, repo, "reviews", url, out_dir, prefix=f"pr_{number}_")
         )
         if i % 500 == 0:
             logger.info("%s reviews: %s/%s PRs done", repo, i, len(numbers))
@@ -165,9 +166,7 @@ def extract() -> dict:
         logger.info("Found _LOADED: everything on disk is in DuckDB, so starting fresh")
         shutil.rmtree(RAW_DIR)
     elif RAW_DIR.exists():
-        logger.info(
-            "No _LOADED marker: resuming, pages already on disk will be skipped"
-        )
+        logger.info("No _LOADED marker: resuming, pages already on disk will be skipped")
     else:
         logger.info("No data/raw yet: first run, fetching the full window")
 
@@ -217,9 +216,20 @@ def extract() -> dict:
 
 
 @task
-def load() -> None:
+def load() -> dict[str, int]:
     """Task 2: upsert landed JSON into raw_* tables in packages.duckdb."""
-    task_logger("load").info("Task 2 (load) not implemented yet")
+    logger = task_logger("load")
+    if not RAW_DIR.exists():
+        raise RuntimeError(f"{RAW_DIR} does not exist; Task 1 must land files first")
+    logger.info("Loading %s into %s", RAW_DIR, DB_PATH.name)
+    counts = load_all(DB_PATH, RAW_DIR, PROJECT_DIR, logger)
+    # Only reached if every endpoint and _load_state committed
+    LOADED_MARKER.touch()
+    logger.info(
+        "Created %s: the next run starts fresh from the _load_state watermarks",
+        LOADED_MARKER.name,
+    )
+    return counts
 
 
 @task

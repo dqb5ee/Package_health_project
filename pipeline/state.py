@@ -23,6 +23,4 @@ def read_watermarks(db_path: Path) -> dict[tuple[str, str], datetime]:
             f"select repo, endpoint, max_updated_at from {LOAD_STATE_TABLE}"
         ).fetchall()
     # max_updated_at is a naive TIMESTAMP holding UTC, so attach the zone back
-    return {
-        (repo, endpoint): ts.replace(tzinfo=UTC) for repo, endpoint, ts in rows if ts
-    }
+    return {(repo, endpoint): ts.replace(tzinfo=UTC) for repo, endpoint, ts in rows if ts}

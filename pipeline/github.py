@@ -65,9 +65,7 @@ class GitHubClient:
             if response.status_code >= 500:
                 raise TransientHTTPError(f"GitHub {response.status_code} on {url}")
             if response.status_code >= 400:
-                raise RuntimeError(
-                    f"GitHub {response.status_code} on {url}: {response.text[:200]}"
-                )
+                raise RuntimeError(f"GitHub {response.status_code} on {url}: {response.text[:200]}")
 
             if remaining is not None and int(remaining) <= RATE_LIMIT_BUFFER:
                 self._sleep_until_reset(response)

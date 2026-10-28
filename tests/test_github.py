@@ -101,9 +101,7 @@ def test_sleeps_until_reset_when_budget_is_low(tmp_path):
 
 def test_secondary_limit_honors_retry_after_then_raises(tmp_path):
     sleeps = []
-    client = make_client(
-        lambda r: httpx.Response(429, headers={"Retry-After": "7"}), sleeps
-    )
+    client = make_client(lambda r: httpx.Response(429, headers={"Retry-After": "7"}), sleeps)
     with pytest.raises(TransientHTTPError):
         client.get(BASE)
     assert sleeps == [7]
