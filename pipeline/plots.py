@@ -131,8 +131,10 @@ def save(fig: plt.Figure, path: Path) -> Path:
 def dimension_profile(con: duckdb.DuckDBPyConnection, path: Path) -> Path:
     """One bar panel per repo in rank order: the six dimension subscores."""
     ranking = query_df(con, "select * from health_ranking order by rank")
-    dims = list(DIMENSIONS)  # weight order, heaviest first
-    labels = [f"{DIMENSION_LABELS[d]} ({WEIGHTS[d]:.0%})" for d in dims]
+    # Weight order, heaviest first; only dimensions that were scored this run
+    dims = [d for d in DIMENSIONS if d in ranking.columns]
+    total_weight = sum(WEIGHTS[d] for d in dims)
+    labels = [f"{DIMENSION_LABELS[d]} ({WEIGHTS[d] / total_weight:.0%})" for d in dims]
 
     with plt.rc_context(STYLE):
         fig, axes = plt.subplots(1, len(ranking), figsize=(13, 4.6), sharey=True)

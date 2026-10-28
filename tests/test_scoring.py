@@ -14,6 +14,7 @@ from pipeline.scoring import (
     run_scoring,
     score_repos,
     standardize,
+    usable_dimensions,
 )
 
 LOGGER = logging.getLogger("test")
@@ -73,3 +74,15 @@ def test_run_scoring_writes_ranked_table(tmp_path):
     assert [score for *_, score in rows] == pytest.approx([1.0, 0.0])
     n_scores = con.execute("select count(*) from health_metric_scores").fetchone()[0]
     assert n_scores == 2 * len(columns)
+
+
+def test_metric_missing_for_a_repo_is_left_out_not_fatal():
+    inputs = pd.DataFrame(
+        {m.column: [1.0, 2.0] for metrics in DIMENSIONS.values() for m in metrics},
+        index=["r1", "r2"],
+    )
+    inputs.loc["r2", "commit_trend_pct"] = float("nan")  # e.g. under two complete months
+    dimensions, dropped = usable_dimensions(inputs)
+    assert dropped == ["commit_trend_pct"]
+    assert "activity" not in dimensions  # its only metric is gone
+    assert len(dimensions) == len(DIMENSIONS) - 1

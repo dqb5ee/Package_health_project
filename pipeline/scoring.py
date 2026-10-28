@@ -134,27 +134,33 @@ def ranking_table(subscores: pd.DataFrame, total: pd.Series) -> pd.DataFrame:
     return table.reset_index(names="repo")[["rank", "repo", "health_score", *subscores.columns]]
 
 
-def sensitivity(inputs: pd.DataFrame) -> pd.DataFrame:
+def sensitivity(
+    inputs: pd.DataFrame, dimensions: dict[str, list[Metric]], weights: dict[str, float]
+) -> pd.DataFrame:
     """Ranking order under alternative standardizations, weights, and dropped dimensions."""
     scenarios = {
-        "chosen: min-max, rank-sum weights": ("minmax", WEIGHTS),
-        "z-score, rank-sum weights": ("zscore", WEIGHTS),
-        "rank, rank-sum weights": ("rank", WEIGHTS),
-        "min-max, equal weights": ("minmax", dict.fromkeys(DIMENSIONS, 1.0)),
+        "chosen: min-max, rank-sum weights": ("minmax", weights),
+        "z-score, rank-sum weights": ("zscore", weights),
+        "rank, rank-sum weights": ("rank", weights),
+        "min-max, equal weights": ("minmax", dict.fromkeys(dimensions, 1.0)),
     }
-    for dim in DIMENSIONS:
-        scenarios[f"min-max, without {dim}"] = (
-            "minmax",
-            {d: w for d, w in WEIGHTS.items() if d != dim},
-        )
+    if len(dimensions) > 1:
+        for dim in dimensions:
+            scenarios[f"min-max, without {dim}"] = (
+                "minmax",
+                {d: w for d, w in weights.items() if d != dim},
+            )
     rows = []
-    for name, (method, weights) in scenarios.items():
-        total = score_repos(inputs, weights, method)[2].sort_values(ascending=False)
+    for name, (method, scenario_weights) in scenarios.items():
+        total = score_repos(inputs, scenario_weights, method, dimensions)[2]
+        total = total.sort_values(ascending=False)
         rows.append({"scenario": name, "order (healthiest first)": " > ".join(total.index)})
     return pd.DataFrame(rows)
 
 
-def metric_table(inputs: pd.DataFrame, metric_scores: pd.DataFrame) -> pd.DataFrame:
+def metric_table(
+    inputs: pd.DataFrame, metric_scores: pd.DataFrame, dimensions: dict[str, list[Metric]]
+) -> pd.DataFrame:
     """Long table: one row per repo x metric with its value and min-max score."""
     rows = [
         {
@@ -165,11 +171,27 @@ def metric_table(inputs: pd.DataFrame, metric_scores: pd.DataFrame) -> pd.DataFr
             "value": float(inputs.at[repo, m.column]),
             "score": float(metric_scores.at[repo, m.column]),
         }
-        for dim, metrics in DIMENSIONS.items()
+        for dim, metrics in dimensions.items()
         for m in metrics
         for repo in inputs.index
     ]
     return pd.DataFrame(rows)
+
+
+def usable_dimensions(inputs: pd.DataFrame) -> tuple[dict[str, list[Metric]], list[str]]:
+    """Dimensions restricted to metrics known for every repo, plus the metrics dropped.
+
+    A metric that is NULL for some repo (e.g. a trend slope with under two complete
+    months) cannot be compared fairly, so it is left out; a dimension left with no
+    metrics is left out too, and the remaining weights are renormalized.
+    """
+    dimensions, dropped = {}, []
+    for dim, metrics in DIMENSIONS.items():
+        known = [m for m in metrics if not inputs[m.column].isna().any()]
+        dropped += [m.column for m in metrics if m not in known]
+        if known:
+            dimensions[dim] = known
+    return dimensions, dropped
 
 
 def bus_factor(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
@@ -197,21 +219,29 @@ def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
     health_metric_scores back to the database."""
     inputs = pd.DataFrame(con.execute("select * from mart_health_inputs").fetchnumpy())
     inputs = inputs.set_index("repo").sort_index()
-    columns = [m.column for metrics in DIMENSIONS.values() for m in metrics]
-    missing = inputs[columns].columns[inputs[columns].isna().any()].tolist()
-    if missing:
-        raise ValueError(f"mart_health_inputs has NULL metrics, cannot score: {missing}")
+    dimensions, dropped = usable_dimensions(inputs)
+    for metric in dropped:
+        logger.warning(
+            "WARNING: %s is NULL for at least one repo (e.g. too few complete months or"
+            " releases in the window), so it is left out of the comparison",
+            metric,
+        )
+    if not dimensions:
+        raise ValueError("No metric in mart_health_inputs is available for every repo")
+    weights = {dim: WEIGHTS[dim] for dim in dimensions}  # score_repos renormalizes
+    total_weight = sum(weights.values())
+    columns = [m.column for metrics in dimensions.values() for m in metrics]
 
     definitions = pd.DataFrame(
         [
             {
                 "dimension": dim,
-                "weight": f"{WEIGHTS[dim]:.1%}",
+                "weight": f"{weights[dim] / total_weight:.1%}",
                 "metric": m.column,
                 "healthier_if": "higher" if m.direction > 0 else "lower",
                 "definition": m.definition,
             }
-            for dim, metrics in DIMENSIONS.items()
+            for dim, metrics in dimensions.items()
             for m in metrics
         ]
     )
@@ -232,7 +262,7 @@ def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
         values.to_string(float_format=lambda v: f"{v:.4g}"),
     )
 
-    metric_scores, subscores, total = score_repos(inputs)
+    metric_scores, subscores, total = score_repos(inputs, weights, "minmax", dimensions)
     logger.info(
         "Min-max metric scores (1 = best of the three, 0 = worst):\n%s",
         metric_scores.T.to_string(float_format=lambda v: f"{v:.2f}"),
@@ -243,7 +273,10 @@ def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
         "Health ranking (score and subscores on 0-1):\n%s",
         ranking.to_string(index=False, float_format=lambda v: f"{v:.3f}"),
     )
-    logger.info("Sensitivity of the ranking:\n%s", sensitivity(inputs).to_string(index=False))
+    logger.info(
+        "Sensitivity of the ranking:\n%s",
+        sensitivity(inputs, dimensions, weights).to_string(index=False),
+    )
     logger.info(
         "Context, not scored: bus factor (fewest non-bot authors making up 50%% of merged PRs)."
         " It is a raw count, so the score uses top_author_share, which orders repos the same"
@@ -251,7 +284,7 @@ def run_scoring(con: duckdb.DuckDBPyConnection, logger: Logger) -> pd.DataFrame:
         bus_factor(con).to_string(index=False),
     )
 
-    scores = metric_table(inputs, metric_scores)
+    scores = metric_table(inputs, metric_scores, dimensions)
     con.register("ranking_df", ranking)
     con.register("scores_df", scores)
     con.execute("create or replace table health_ranking as select * from ranking_df")
