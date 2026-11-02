@@ -55,8 +55,10 @@ PIPELINE_INGESTION=graphql pipenv run python main.py   # PRs and reviews via Gra
 
 ```
 main.py                 the flow and its six tasks (plus helper fetch tasks)
+deploy.py               registers the monthly Prefect deployment (see DEPLOYMENTS.md)
 pipeline/               modules imported by the flow
-  github.py             HTTP client: rate limits, errors, pagination, landing files
+  github.py             HTTP client: shared rate limiter, errors, pagination, landing files
+  graphql.py            opt-in GraphQL ingestion of PRs and reviews, and its REST translation
   load.py · state.py    raw tables, upserts, _load_state watermarks
   validate.py           Task 4 checks, outliers, statistics
   scoring.py            Task 5 metrics, weights, ranking
@@ -386,4 +388,4 @@ These are the places where the implementation deliberately reads the rubric's wo
 | API odometer | Done: each flow run logs its total, e.g. `API odometer: 5,806 requests this run` for the resumed full run and `13` for an incremental run. The interrupted first run ended before its odometer line; counting its landed pages (one per request) gives 1,438, so 7,244 in total. |
 | GraphQL ingestion | Done (opt-in, `PIPELINE_INGESTION=graphql`): PRs and reviews via GraphQL with cursor pagination and the `rateLimit` budget; full window in 181 requests and 192 s vs. REST's 7,244 requests and about 57 min, with identical in-window reviews. See **GraphQL ingestion** under Task 1. |
 | Concurrent fetching | Done: repos are fetched in parallel with Prefect `.map` under a shared, lock-guarded rate limiter; see **Concurrent fetching** in Task 1 for where it lives in the code. Parallel 50 s vs. sequential 83 s on the same 215 requests. |
-| Scheduled deployment | Not attempted |
+| Scheduled deployment | Done: `dqb5ee-deployment` on `uvasds-k8s-pool`, monthly at midnight Eastern on the 28th, registered by `deploy.py`. The manually triggered run `modest-mayfly` fetched the full window in parallel (7,305 requests) and finished `Completed` in 34 min. See [DEPLOYMENTS.md](DEPLOYMENTS.md) for the command and the log. |
