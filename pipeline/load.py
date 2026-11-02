@@ -1,11 +1,14 @@
 """Task 2 helpers: upsert landed JSON pages into raw_* tables and record load state."""
 
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import pandas as pd
 
+from pipeline.graphql import graphql_records
 from pipeline.state import LOAD_STATE_TABLE
 
 # folder in data/raw/<repo>/ -> (table, natural key, id type, timestamp used as updated_at)
@@ -87,6 +90,43 @@ def update_load_state(con: duckdb.DuckDBPyConnection) -> None:
         )
 
 
+def upsert_translated(
+    con: duckdb.DuckDBPyConnection, project_dir: Path, endpoint: str, records: list[dict]
+) -> int:
+    """Upsert REST-shaped records translated from GraphQL pages, with the same keys,
+    columns, and keep-the-newest-copy rule as upsert_endpoint; return records read."""
+    if not records:
+        return 0
+    table, key, id_type, ts_path = ENDPOINTS[endpoint]
+    frame = pd.DataFrame(
+        {
+            "repo": [r["repo"] for r in records],
+            "fetched_at": [r["fetched_at"] for r in records],
+            "filename": [str(r["source_file"]) for r in records],
+            "payload": [json.dumps(r["payload"]) for r in records],
+        }
+    )
+    con.register("translated", frame)
+    try:
+        con.execute(
+            f"""insert or replace into {table}
+                select repo,
+                       cast(payload ->> '{key}' as {id_type})    as id,
+                       cast(payload ->> '{ts_path}' as TIMESTAMP) as updated_at,
+                       cast(fetched_at as TIMESTAMP)              as fetched_at,
+                       replace(filename, ?, '')                   as source_file,
+                       payload
+                from (select repo, fetched_at, filename, cast(payload as JSON) as payload
+                      from translated)
+                qualify row_number() over (
+                    partition by repo, id order by fetched_at desc, source_file desc) = 1""",
+            [f"{project_dir}/"],
+        )
+    finally:
+        con.unregister("translated")
+    return len(records)
+
+
 def row_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     return {
         table: con.execute(f"select count(*) from {table}").fetchone()[0]
@@ -109,7 +149,12 @@ def load_all(
         before = row_counts(con)
         con.begin()
         try:
-            read = {ep: upsert_endpoint(con, raw_dir, project_dir, ep) for ep in ENDPOINTS}
+            translated = graphql_records(raw_dir)  # empty unless PIPELINE_INGESTION=graphql
+            read = {
+                ep: upsert_endpoint(con, raw_dir, project_dir, ep)
+                + upsert_translated(con, project_dir, ep, translated.get(ep, []))
+                for ep in ENDPOINTS
+            }
             update_load_state(con)
             con.commit()
         except Exception:

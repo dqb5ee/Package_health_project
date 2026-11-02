@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 API_URL = "https://api.github.com"
+GRAPHQL_URL = f"{API_URL}/graphql"
 API_VERSION = "2026-03-10"
 PER_PAGE = 100
 RATE_LIMIT_BUFFER = 20  # sleep until reset once this few requests remain
@@ -49,17 +50,50 @@ class GitHubClient:
         self.logger = logger
         self.sleep = sleep
         self.requests = 0  # odometer: every HTTP request this client sends
+        self.graphql_points = 0  # GraphQL budget spent (sum of rateLimit.cost)
         self._lock = threading.Lock()
         self._remaining: int | None = None  # budget left, from the latest response
         self._reset = 0.0  # when the budget refills (Unix time)
         self._announced_reset: float | None = None  # log each pause once, not per thread
 
     def get(self, url: str) -> httpx.Response:
-        """GET a URL, waiting out the primary rate limit; raise on errors."""
+        """GET a REST URL, waiting out the primary rate limit; raise on errors."""
+        return self._request("GET", url)
+
+    def post_graphql(self, query: str, variables: dict) -> dict:
+        """POST a GraphQL query and return the response body.
+
+        GraphQL has its own 5,000-point hourly budget (use a separate client for it).
+        The budget is tracked from the query's rateLimit field, which reports the
+        points left and the reset time; rate-limited queries wait and are retried.
+        """
+        while True:
+            response = self._request(
+                "POST", GRAPHQL_URL, json={"query": query, "variables": variables}
+            )
+            try:
+                body = response.json()
+            except json.JSONDecodeError as exc:
+                raise TransientHTTPError(f"Unparseable GraphQL response: {exc}") from exc
+            errors = body.get("errors") or []
+            if any(error.get("type") == "RATE_LIMITED" for error in errors):
+                self._set_budget(0, time.time() + 60)  # _reserve waits before retrying
+                continue
+            if errors or not body.get("data"):
+                raise RuntimeError(f"GraphQL errors for {variables}: {errors}"[:500])
+            rate = body["data"].get("rateLimit")
+            if rate:
+                reset = datetime.fromisoformat(rate["resetAt"]).timestamp()
+                self._set_budget(rate["remaining"], reset)
+                with self._lock:
+                    self.graphql_points += rate["cost"]
+            return body
+
+    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
         while True:
             self._reserve()
             try:
-                response = self.http.get(url)
+                response = self.http.request(method, url, **kwargs)
             except httpx.TransportError as exc:
                 raise TransientHTTPError(f"Network error for {url}: {exc!r}") from exc
             self._record_budget(response)
@@ -124,11 +158,13 @@ class GitHubClient:
         """Update the shared budget from the rate-limit headers of a response."""
         remaining = response.headers.get("X-RateLimit-Remaining")
         reset = response.headers.get("X-RateLimit-Reset")
-        if remaining is None:
-            return
+        if remaining is not None:
+            self._set_budget(int(remaining), float(reset) if reset else time.time() + 60)
+
+    def _set_budget(self, remaining: int, reset: float) -> None:
         with self._lock:
-            self._remaining = int(remaining)
-            self._reset = float(reset) if reset else time.time() + 60
+            self._remaining = remaining
+            self._reset = reset
 
 
 # --- landing files -----------------------------------------------------------

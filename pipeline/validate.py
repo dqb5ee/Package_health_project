@@ -13,6 +13,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from pipeline.graphql import graphql_records
 from pipeline.load import ENDPOINTS
 
 Logger = logging.Logger | logging.LoggerAdapter
@@ -60,12 +61,15 @@ def log_table(logger: Logger, title: str, df: pd.DataFrame) -> None:
 
 
 def landed_ids(raw_dir: Path) -> dict[tuple[str, str], set[str]]:
-    """Distinct record ids per (repo, endpoint) in the landed JSON files."""
+    """Distinct record ids per (repo, endpoint) in the landed JSON files, REST and GraphQL."""
     ids = defaultdict(set)
+    graphql = graphql_records(raw_dir)  # GraphQL pages, already in REST record shape
     for endpoint, (_, key, _, _) in ENDPOINTS.items():
         for path in raw_dir.glob(f"*/{endpoint}/*.json"):
             landed = json.loads(path.read_text())
             ids[(landed["repo"], endpoint)].update(str(r[key]) for r in landed["data"])
+        for record in graphql.get(endpoint, []):
+            ids[(record["repo"], endpoint)].add(str(record["payload"][key]))
     return ids
 
 

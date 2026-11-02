@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ from pipeline.github import (
     TransientHTTPError,
     fetch_paginated,
 )
+from pipeline.graphql import fetch_pulls_and_reviews
 from pipeline.load import load_all
 from pipeline.logs import task_logger
 from pipeline.plots import make_plots
@@ -55,6 +57,12 @@ WINDOW_START = datetime.fromisoformat(os.environ.get("PIPELINE_START", "2024-01-
 COMMIT_OVERLAP = timedelta(days=3)
 
 SECRET_BLOCK = "dqb5ee-pat"  # Prefect Secret block used by the deployment
+
+# How Task 1 fetches PRs and reviews: "rest" (default) or "graphql" (extended item;
+# one GraphQL query returns 100 PRs with their reviews). Commits and releases are REST.
+INGESTION = os.environ.get("PIPELINE_INGESTION", "rest").lower()
+if INGESTION not in ("rest", "graphql"):
+    raise ValueError(f"PIPELINE_INGESTION must be 'rest' or 'graphql', not {INGESTION!r}")
 
 
 def get_github_token() -> str:
@@ -176,12 +184,26 @@ def fetch_reviews(client: GitHubClient, repo: str, updated_since: datetime) -> d
     return summary
 
 
+@task(**FETCH_RETRIES)
+def fetch_graphql(gql: GitHubClient, repo: str, pulls_since: datetime) -> dict:
+    """PRs updated since the cutoff, with all their reviews, via GraphQL."""
+    summaries = fetch_pulls_and_reviews(gql, repo, repo_dir(repo), pulls_since)
+    for endpoint, summary in summaries.items():
+        log_summary(repo, f"{endpoint} (GraphQL)", summary)
+    return summaries
+
+
 @task(cache_policy=NO_CACHE)
 def extract_repo(
-    client: GitHubClient, repo: str, commits_since: datetime, pulls_since: datetime
+    client: GitHubClient,
+    gql: GitHubClient | None,
+    repo: str,
+    commits_since: datetime,
+    pulls_since: datetime,
 ) -> dict:
     """Task 1 for one repo: commits, PRs, their reviews, and releases. Repos run in
-    parallel (see fetch_in_parallel) and share one client, so one rate limiter."""
+    parallel (see fetch_in_parallel) and share one client, so one rate limiter.
+    With PIPELINE_INGESTION=graphql, PRs and reviews come from `gql` instead."""
     logger = task_logger("extract")
     base = f"{API_URL}/repos/{repo}"
     logger.info(
@@ -194,15 +216,19 @@ def extract_repo(
             "commits",
             f"{base}/commits?since={iso(commits_since)}&per_page={PER_PAGE}",
         ),
-        f"{repo} pulls": fetch_endpoint(
+    }
+    if gql is not None:
+        for endpoint, summary in fetch_graphql(gql, repo, pulls_since).items():
+            summaries[f"{repo} {endpoint}"] = summary
+    else:
+        summaries[f"{repo} pulls"] = fetch_endpoint(
             client,
             repo,
             "pulls",
             f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
             stop_before=pulls_since,
-        ),
-    }
-    summaries[f"{repo} reviews"] = fetch_reviews(client, repo, pulls_since)
+        )
+        summaries[f"{repo} reviews"] = fetch_reviews(client, repo, pulls_since)
     summaries[f"{repo} releases"] = fetch_endpoint(
         client, repo, "releases", f"{base}/releases?per_page={PER_PAGE}"
     )
@@ -253,20 +279,38 @@ def extract() -> dict:
 
     commits_since = [start_for(repo, "commits", COMMIT_OVERLAP) for repo in REPOS]
     pulls_since = [start_for(repo, "pulls") for repo in REPOS]
-    # One client for every repo: its shared limiter keeps parallel fetches in budget
-    client = GitHubClient(get_github_token(), logger)
+    # One client for every repo: its shared limiter keeps parallel fetches in budget.
+    # GraphQL has its own budget, so it gets its own client (and limiter).
+    token = get_github_token()
+    client = GitHubClient(token, logger)
+    gql = GitHubClient(token, logger) if INGESTION == "graphql" else None
+    logger.info("PRs and reviews via %s", "GraphQL" if gql else "REST")
+    started = time.monotonic()
     if fetch_in_parallel(logger):
-        futures = extract_repo.map(unmapped(client), REPOS, commits_since, pulls_since)
+        futures = extract_repo.map(
+            unmapped(client), unmapped(gql), REPOS, commits_since, pulls_since
+        )
         results = futures.result()  # raises if any repo's fetch failed
     else:
         results = [
-            extract_repo(client, repo, commits, pulls)
+            extract_repo(client, gql, repo, commits, pulls)
             for repo, commits, pulls in zip(REPOS, commits_since, pulls_since, strict=True)
         ]
     summaries = {key: summary for result in results for key, summary in result.items()}
 
-    logger.info("API odometer: %s requests this run", f"{client.requests:,}")
-    return {"requests": client.requests, "endpoints": summaries}
+    requests = client.requests + (gql.requests if gql else 0)
+    if gql:
+        logger.info(
+            "API odometer: %s requests this run (%s REST + %s GraphQL, %s GraphQL points)",
+            f"{requests:,}",
+            f"{client.requests:,}",
+            f"{gql.requests:,}",
+            f"{gql.graphql_points:,}",
+        )
+    else:
+        logger.info("API odometer: %s requests this run", f"{requests:,}")
+    logger.info("Extract took %.0f s (%s ingestion)", time.monotonic() - started, INGESTION)
+    return {"requests": requests, "endpoints": summaries}
 
 
 @task

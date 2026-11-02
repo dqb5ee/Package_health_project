@@ -43,11 +43,12 @@ The full run takes more than the 5,000 requests per hour that GitHub allows, so 
 **Other commands**
 
 ```bash
-pipenv run pytest                                      # 29 offline tests (no API calls)
+pipenv run pytest                                      # 37 offline tests (no API calls)
 pipenv run ruff check . && pipenv run ruff format .    # lint and format
 PIPELINE_REPOS=dask/dask PIPELINE_START=2026-10-01 pipenv run python main.py      # small dev run
 PIPELINE_DATA_DIR=/tmp/dev pipenv run python main.py   # use a separate raw/ folder and database
 PIPELINE_CONCURRENCY=off pipenv run python main.py     # fetch repos one at a time (default: auto)
+PIPELINE_INGESTION=graphql pipenv run python main.py   # PRs and reviews via GraphQL (default: rest)
 ```
 
 **Layout**
@@ -116,6 +117,39 @@ Run 2 (flow run heavenly-moth)
 ```
 
 The 1,438 requests made before the interruption were never repeated.
+
+### GraphQL ingestion (opt-in: `PIPELINE_INGESTION=graphql`)
+
+PRs and reviews can come from GitHub's GraphQL API instead of REST. Commits and releases stay on REST, and the default stays REST.
+
+- **One query, 100 PRs with their reviews.** `PULLS_QUERY` in `pipeline/graphql.py` asks for 100 PRs, newest-updated first, each with up to 100 reviews, plus the `rateLimit` field. A PR with more than 100 reviews gets follow-up `REVIEWS_QUERY` pages.
+- **Cursor pagination.** `fetch_graphql_pages` follows `pageInfo.endCursor` and stops once a page ends before the cutoff, as REST does.
+  - Each response is landed unmodified, one file per page, in `pulls_graphql/` and `reviews_graphql/`.
+  - Each file saves the next cursor, so resume works exactly as in REST.
+- **Budget from the `rateLimit` field.** GraphQL has its own 5,000-point hourly budget, so it gets its own `GitHubClient`.
+  - `post_graphql` reads `rateLimit.remaining` and `rateLimit.resetAt` from each response into the same lock-guarded limiter, and sums `rateLimit.cost` for the odometer.
+  - A `RATE_LIMITED` error waits for the reset and retries. Other GraphQL errors fail with their message.
+- **Translation at load time.** Task 2 turns GraphQL nodes into the REST record shape the staging models already read (`graphql_records`):
+  - `mergedAt` becomes `merged_at`.
+  - `MERGED` becomes `closed`.
+  - Bot authors get REST's `[bot]` login suffix.
+  - Each review gets its `pull_request_url`.
+
+  So dbt, validation, scoring and plots are unchanged. Task 4's completeness check also covers the GraphQL files.
+
+**REST vs. GraphQL, full window (2024-01-01 → 2026-11-02, all three repos):**
+
+| | REST | GraphQL |
+| --- | --- | --- |
+| API requests | 7,244 | **181** (81 REST for commits and releases + 100 GraphQL, costing 100 points) |
+| Extract time | about 57 min, including a rate-limit pause | **192 s** |
+| Reviews of PRs created in the window | 21,871 | 21,871, with the same review ids |
+| Health ranking | 0.763 / 0.463 / 0.361 | 0.762 / 0.463 / 0.361 |
+
+How the two runs differ:
+- **Extra reviews in GraphQL.** GraphQL also returns 9,019 reviews of PRs *created before* 2024 that were updated in the window. REST requested reviews only for in-window PRs. `fct_pull_requests` keeps only in-window PRs, so the metrics are the same.
+- **Author names on 14 shared PRs.** Deleted accounts are `ghost` in REST and null in GraphQL, and a few accounts appear under different names (for example `Copilot` and `copilot-swe-agent[bot]`). State, merge times and first-review times match on every PR.
+- **Two closed March PRs only in GraphQL:** scikit-learn #33523 and #33524, from one account. They were missing from REST's PR list during the October full run, although REST's single-PR endpoint returns them. That is most likely an account-level visibility change on GitHub's side.
 
 ## Task 2: Load
 
@@ -350,6 +384,6 @@ These are the places where the implementation deliberately reads the rubric's wo
 | Item | Status |
 | --- | --- |
 | API odometer | Done: each flow run logs its total, e.g. `API odometer: 5,806 requests this run` for the resumed full run and `13` for an incremental run. The interrupted first run ended before its odometer line; counting its landed pages (one per request) gives 1,438, so 7,244 in total. |
-| GraphQL ingestion | Not attempted |
+| GraphQL ingestion | Done (opt-in, `PIPELINE_INGESTION=graphql`): PRs and reviews via GraphQL with cursor pagination and the `rateLimit` budget; full window in 181 requests and 192 s vs. REST's 7,244 requests and about 57 min, with identical in-window reviews. See **GraphQL ingestion** under Task 1. |
 | Concurrent fetching | Done: repos are fetched in parallel with Prefect `.map` under a shared, lock-guarded rate limiter; see **Concurrent fetching** in Task 1 for where it lives in the code. Parallel 50 s vs. sequential 83 s on the same 215 requests. |
 | Scheduled deployment | Not attempted |
