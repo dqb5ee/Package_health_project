@@ -43,10 +43,11 @@ The full run takes more than the 5,000 requests per hour that GitHub allows, so 
 **Other commands**
 
 ```bash
-pipenv run pytest                                      # 27 offline tests (no API calls)
+pipenv run pytest                                      # 29 offline tests (no API calls)
 pipenv run ruff check . && pipenv run ruff format .    # lint and format
 PIPELINE_REPOS=dask/dask PIPELINE_START=2026-10-01 pipenv run python main.py      # small dev run
 PIPELINE_DATA_DIR=/tmp/dev pipenv run python main.py   # use a separate raw/ folder and database
+PIPELINE_CONCURRENCY=off pipenv run python main.py     # fetch repos one at a time (default: auto)
 ```
 
 **Layout**
@@ -86,6 +87,11 @@ For each repo, Task 1 fetches commits (`since` = window start), pull requests (`
   - Pages are written to a `.tmp` file and renamed, so a crash never leaves a half-written page. A page that fails to parse is deleted and fetched again.
   - If the `_LOADED` marker exists, everything on disk is already in DuckDB. The run then deletes `data/raw/` and fetches incrementally from the `_load_state` watermarks.
 - **API odometer.** The client counts every request, and the total is logged for each run.
+- **Concurrent fetching.** The three repos are fetched in parallel. `extract` maps the `extract_repo` task over the repos with Prefect's `.map`, so each repo runs in its own thread (`main.py`, `extract` and `extract_repo`). All threads share one `GitHubClient`, whose lock-guarded limiter (`_reserve` and `_record_budget` in `pipeline/github.py`) keeps the whole run under GitHub's limit:
+  - Every request reserves a slot from the last known budget before it is sent.
+  - When the budget reaches the 20-request buffer, all threads wait for the reset together, and the pause is logged once.
+
+  `PIPELINE_CONCURRENCY=auto` (the default) runs in parallel on a real Prefect server. Without one, Prefect starts a temporary local server whose SQLite store logs `database is locked` errors under concurrent task runs, so `auto` fetches one repo at a time there and says so in the log. `on` and `off` force either mode. On the same 215-request window, parallel extraction took 50 s and sequential took 83 s.
 
 **Interrupted run and its resumed run.** The full run was stopped with Ctrl-C partway through scikit-learn's reviews, then restarted:
 
@@ -345,5 +351,5 @@ These are the places where the implementation deliberately reads the rubric's wo
 | --- | --- |
 | API odometer | Done: each flow run logs its total, e.g. `API odometer: 5,806 requests this run` for the resumed full run and `13` for an incremental run. The interrupted first run ended before its odometer line; counting its landed pages (one per request) gives 1,438, so 7,244 in total. |
 | GraphQL ingestion | Not attempted |
-| Concurrent fetching | Not attempted |
+| Concurrent fetching | Done: repos are fetched in parallel with Prefect `.map` under a shared, lock-guarded rate limiter; see **Concurrent fetching** in Task 1 for where it lives in the code. Parallel 50 s vs. sequential 83 s on the same 215 requests. |
 | Scheduled deployment | Not attempted |

@@ -2,12 +2,20 @@
 
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 
-from pipeline.github import GitHubClient, TransientHTTPError, fetch_paginated, page_path
+from pipeline.github import (
+    RATE_LIMIT_BUFFER,
+    GitHubClient,
+    TransientHTTPError,
+    fetch_paginated,
+    page_path,
+)
 
 LOGGER = logging.getLogger("test")
 BASE = "https://api.github.com/repos/o/r/commits?per_page=100"
@@ -92,11 +100,41 @@ def test_stop_condition_ends_pagination_early(tmp_path):
     assert summary["pages"] == 3 and client.requests == 3
 
 
-def test_sleeps_until_reset_when_budget_is_low(tmp_path):
+def test_sleeps_until_reset_before_next_request_when_budget_is_low(tmp_path):
     sleeps = []
-    client = make_client(paged_handler(1, remaining=5), sleeps)
+    client = make_client(paged_handler(2, remaining=5), sleeps)
     fetch_paginated(client, "o/r", "commits", BASE, tmp_path)
+    # page 1 reports 5 left (<= buffer), so the client waits before requesting page 2
     assert len(sleeps) == 1 and 590 <= sleeps[0] <= 610
+    assert client.requests == 2
+
+
+def test_parallel_threads_share_one_budget():
+    """Three threads on one client: the shared limiter keeps the budget above the buffer."""
+    state = {"remaining": 40, "lowest_seen": 40}
+    lock = threading.Lock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            state["lowest_seen"] = min(state["lowest_seen"], state["remaining"])
+            state["remaining"] -= 1
+            headers = {
+                "X-RateLimit-Remaining": str(state["remaining"]),
+                "X-RateLimit-Reset": str(int(time.time()) + 600),
+            }
+        return httpx.Response(200, json=[], headers=headers)
+
+    def reset_budget(seconds: float) -> None:  # fake sleep: the window refills
+        with lock:
+            state["remaining"] = 5000
+
+    client = make_client(handler)
+    client.sleep = reset_budget
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda _: [client.get(BASE) for _ in range(15)], range(3)))
+
+    assert client.requests == 45
+    assert state["lowest_seen"] > RATE_LIMIT_BUFFER - 3  # at most one in-flight per thread
 
 
 def test_secondary_limit_honors_retry_after_then_raises(tmp_path):

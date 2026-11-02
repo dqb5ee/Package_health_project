@@ -9,9 +9,10 @@ from pathlib import Path
 
 import duckdb
 from dbt.adapters.duckdb.connections import DuckDBConnectionManager
-from prefect import flow, task
+from prefect import flow, task, unmapped
 from prefect.blocks.system import Secret
 from prefect.cache_policies import NO_CACHE
+from prefect.settings import PREFECT_API_URL
 from prefect_dbt import PrefectDbtRunner, PrefectDbtSettings
 
 from pipeline.github import (
@@ -31,14 +32,15 @@ from pipeline.validate import run_validation
 # --- configuration -----------------------------------------------------------
 
 PROJECT_DIR = Path(__file__).resolve().parent
-# PIPELINE_DATA_DIR points a dev run at a separate folder holding raw/ and its own database
+# PIPELINE_DATA_DIR points a dev run at a separate folder holding raw/, its own
+# database, and its own plots/, so it never touches the committed plots
 DEV_DATA_DIR = os.environ.get("PIPELINE_DATA_DIR")
 RAW_DIR = Path(DEV_DATA_DIR) / "raw" if DEV_DATA_DIR else PROJECT_DIR / "data" / "raw"
 DB_PATH = (
     Path(DEV_DATA_DIR) / "packages.duckdb" if DEV_DATA_DIR else PROJECT_DIR / "packages.duckdb"
 )
 LOADED_MARKER = RAW_DIR / "_LOADED"
-PLOTS_DIR = PROJECT_DIR / "plots"
+PLOTS_DIR = Path(DEV_DATA_DIR) / "plots" if DEV_DATA_DIR else PROJECT_DIR / "plots"
 DBT_LOG_DIR = PROJECT_DIR / "logs" / "dbt"
 
 # Package set B. PIPELINE_REPOS / PIPELINE_START override these for small dev runs.
@@ -174,6 +176,61 @@ def fetch_reviews(client: GitHubClient, repo: str, updated_since: datetime) -> d
     return summary
 
 
+@task(cache_policy=NO_CACHE)
+def extract_repo(
+    client: GitHubClient, repo: str, commits_since: datetime, pulls_since: datetime
+) -> dict:
+    """Task 1 for one repo: commits, PRs, their reviews, and releases. Repos run in
+    parallel (see fetch_in_parallel) and share one client, so one rate limiter."""
+    logger = task_logger("extract")
+    base = f"{API_URL}/repos/{repo}"
+    logger.info(
+        "%s: commits since %s, PRs updated since %s", repo, iso(commits_since), iso(pulls_since)
+    )
+    summaries = {
+        f"{repo} commits": fetch_endpoint(
+            client,
+            repo,
+            "commits",
+            f"{base}/commits?since={iso(commits_since)}&per_page={PER_PAGE}",
+        ),
+        f"{repo} pulls": fetch_endpoint(
+            client,
+            repo,
+            "pulls",
+            f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
+            stop_before=pulls_since,
+        ),
+    }
+    summaries[f"{repo} reviews"] = fetch_reviews(client, repo, pulls_since)
+    summaries[f"{repo} releases"] = fetch_endpoint(
+        client, repo, "releases", f"{base}/releases?per_page={PER_PAGE}"
+    )
+    return summaries
+
+
+def fetch_in_parallel(logger) -> bool:
+    """Whether to fetch the repos in parallel: PIPELINE_CONCURRENCY=on|off|auto (default).
+
+    auto is parallel on a real Prefect server. Without one, Prefect runs a temporary
+    local server whose SQLite store cannot take concurrent task-run writes (it logs
+    "database is locked" errors), so auto fetches the repos one at a time there.
+    """
+    setting = os.environ.get("PIPELINE_CONCURRENCY", "auto").lower()
+    if setting in ("on", "off"):
+        parallel = setting == "on"
+    else:
+        parallel = PREFECT_API_URL.value() is not None
+    logger.info(
+        "Fetching %s repos %s (PIPELINE_CONCURRENCY=%s%s)",
+        len(REPOS),
+        "in parallel" if parallel else "one at a time",
+        setting,
+        "" if parallel or setting == "off" else "; Prefect is on its temporary local server",
+    )
+    return parallel
+
+
 @task
 def extract() -> dict:
     """Task 1: fetch commits, PRs, reviews, and releases to data/raw/*.json."""
@@ -194,38 +251,19 @@ def extract() -> dict:
             return WINDOW_START
         return max(watermarks[(repo, endpoint)] - overlap, WINDOW_START)
 
+    commits_since = [start_for(repo, "commits", COMMIT_OVERLAP) for repo in REPOS]
+    pulls_since = [start_for(repo, "pulls") for repo in REPOS]
+    # One client for every repo: its shared limiter keeps parallel fetches in budget
     client = GitHubClient(get_github_token(), logger)
-    summaries = {}
-    for repo in REPOS:
-        base = f"{API_URL}/repos/{repo}"
-        commits_since, pulls_since = (
-            start_for(repo, "commits", COMMIT_OVERLAP),
-            start_for(repo, "pulls"),
-        )
-        logger.info(
-            "%s: commits since %s, PRs updated since %s",
-            repo,
-            iso(commits_since),
-            iso(pulls_since),
-        )
-
-        summaries[f"{repo} commits"] = fetch_endpoint(
-            client,
-            repo,
-            "commits",
-            f"{base}/commits?since={iso(commits_since)}&per_page={PER_PAGE}",
-        )
-        summaries[f"{repo} pulls"] = fetch_endpoint(
-            client,
-            repo,
-            "pulls",
-            f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
-            stop_before=pulls_since,
-        )
-        summaries[f"{repo} reviews"] = fetch_reviews(client, repo, pulls_since)
-        summaries[f"{repo} releases"] = fetch_endpoint(
-            client, repo, "releases", f"{base}/releases?per_page={PER_PAGE}"
-        )
+    if fetch_in_parallel(logger):
+        futures = extract_repo.map(unmapped(client), REPOS, commits_since, pulls_since)
+        results = futures.result()  # raises if any repo's fetch failed
+    else:
+        results = [
+            extract_repo(client, repo, commits, pulls)
+            for repo, commits, pulls in zip(REPOS, commits_since, pulls_since, strict=True)
+        ]
+    summaries = {key: summary for result in results for key, summary in result.items()}
 
     logger.info("API odometer: %s requests this run", f"{client.requests:,}")
     return {"requests": client.requests, "endpoints": summaries}
@@ -318,7 +356,9 @@ def plot() -> list[str]:
     with duckdb.connect(str(DB_PATH), read_only=True) as con:
         paths = make_plots(con, PLOTS_DIR)
     for path in paths:
-        logger.info("Saved %s", path.relative_to(PROJECT_DIR))
+        logger.info(
+            "Saved %s", path.relative_to(PROJECT_DIR) if path.is_relative_to(PROJECT_DIR) else path
+        )
     return [str(path) for path in paths]
 
 

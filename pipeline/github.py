@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -22,7 +23,13 @@ class TransientHTTPError(Exception):
 
 
 class GitHubClient:
-    """Wraps httpx with GitHub auth, rate-limit sleeping, and a request odometer."""
+    """Wraps httpx with GitHub auth, a shared rate limiter, and a request odometer.
+
+    One client is shared by every repo's fetch, including when repos are fetched
+    in parallel threads, so the limiter state is guarded by a lock: each request
+    reserves a slot from the last known budget before it is sent, and once the
+    budget is down to RATE_LIMIT_BUFFER every thread waits for the reset.
+    """
 
     def __init__(
         self,
@@ -42,20 +49,25 @@ class GitHubClient:
         self.logger = logger
         self.sleep = sleep
         self.requests = 0  # odometer: every HTTP request this client sends
+        self._lock = threading.Lock()
+        self._remaining: int | None = None  # budget left, from the latest response
+        self._reset = 0.0  # when the budget refills (Unix time)
+        self._announced_reset: float | None = None  # log each pause once, not per thread
 
     def get(self, url: str) -> httpx.Response:
-        """GET a URL, sleeping through the primary rate limit; raise on errors."""
+        """GET a URL, waiting out the primary rate limit; raise on errors."""
         while True:
+            self._reserve()
             try:
                 response = self.http.get(url)
             except httpx.TransportError as exc:
                 raise TransientHTTPError(f"Network error for {url}: {exc!r}") from exc
-            self.requests += 1
+            self._record_budget(response)
 
             remaining = response.headers.get("X-RateLimit-Remaining")
             if response.status_code in (403, 429) and remaining == "0":
-                # Primary limit already exhausted (e.g. another process used the token)
-                self._sleep_until_reset(response)
+                # Primary limit already exhausted (e.g. another process used the token);
+                # _reserve now waits for the reset before retrying
                 continue
             if response.status_code in (403, 429) and self._is_secondary_limit(response):
                 wait = int(response.headers.get("Retry-After", DEFAULT_RETRY_AFTER))
@@ -66,9 +78,6 @@ class GitHubClient:
                 raise TransientHTTPError(f"GitHub {response.status_code} on {url}")
             if response.status_code >= 400:
                 raise RuntimeError(f"GitHub {response.status_code} on {url}: {response.text[:200]}")
-
-            if remaining is not None and int(remaining) <= RATE_LIMIT_BUFFER:
-                self._sleep_until_reset(response)
             return response
 
     @staticmethod
@@ -79,18 +88,47 @@ class GitHubClient:
             or "secondary rate limit" in response.text.lower()
         )
 
-    def _sleep_until_reset(self, response: httpx.Response) -> None:
-        reset = int(response.headers.get("X-RateLimit-Reset", time.time() + 60))
-        wait = max(reset - time.time(), 0) + 5  # small cushion for clock skew
-        reset_at = datetime.fromtimestamp(reset).strftime("%H:%M:%S")
-        self.logger.info(
-            "Rate limit: %s requests left, sleeping %dm %02ds until %s",
-            response.headers.get("X-RateLimit-Remaining"),
-            wait // 60,
-            wait % 60,
-            reset_at,
-        )
-        self.sleep(wait)
+    def _reserve(self) -> None:
+        """Take one request from the shared budget, waiting for the reset when it is low.
+
+        The check happens before every request, so the budget never reaches zero, and
+        the slot is reserved under the lock so parallel threads cannot overshoot.
+        """
+        while True:
+            with self._lock:
+                now = time.time()
+                budget_low = self._remaining is not None and self._remaining <= RATE_LIMIT_BUFFER
+                if not budget_low or now >= self._reset:
+                    if self._remaining is not None:
+                        self._remaining -= 1
+                    self.requests += 1
+                    return
+                reset, remaining = self._reset, self._remaining
+                announce = self._announced_reset != reset
+                self._announced_reset = reset
+            wait = reset - now + 5  # small cushion for clock skew
+            if announce:
+                self.logger.info(
+                    "Rate limit: %s requests left, sleeping %dm %02ds until %s",
+                    remaining,
+                    wait // 60,
+                    wait % 60,
+                    datetime.fromtimestamp(reset).strftime("%H:%M:%S"),
+                )
+            self.sleep(wait)
+            with self._lock:
+                if self._reset == reset:
+                    self._remaining = None  # new window; the next response re-reads it
+
+    def _record_budget(self, response: httpx.Response) -> None:
+        """Update the shared budget from the rate-limit headers of a response."""
+        remaining = response.headers.get("X-RateLimit-Remaining")
+        reset = response.headers.get("X-RateLimit-Reset")
+        if remaining is None:
+            return
+        with self._lock:
+            self._remaining = int(remaining)
+            self._reset = float(reset) if reset else time.time() + 60
 
 
 # --- landing files -----------------------------------------------------------
