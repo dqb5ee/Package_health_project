@@ -7,10 +7,12 @@ Run once, after creating the Prefect Secret block `dqb5ee-pat`:
 The work pool's jobs clone this repo from GitHub at run time and run
 main.py:package_health_flow. The Secret block is both the clone credential
 (the repo is private) and the flow's GitHub API token (no GH_PAT is set there).
-"""
 
-import tomllib
-from pathlib import Path
+The pool's image (ghcr.io/uvads/prefect-k8s-worker:3.9.0-python3.12) already
+provides the pipeline's packages, and its file system is read-only, so the job
+installs nothing: a first attempt that pip-installed the Pipfile's pins found
+148 of 149 already satisfied and failed replacing dbt on the read-only image.
+"""
 
 from prefect.blocks.system import Secret
 from prefect.runner.storage import GitRepository
@@ -21,15 +23,6 @@ from main import SECRET_BLOCK, package_health_flow
 GIT_URL = "https://github.com/dqb5ee/ds3022_dp2.git"
 WORK_POOL = "uvasds-k8s-pool"
 DEPLOYMENT_NAME = "dqb5ee-deployment"
-
-
-def pipeline_packages() -> str:
-    """Pinned packages from the Pipfile, minus prefect (the pool's image has 3.9.0)."""
-    pipfile = tomllib.loads((Path(__file__).parent / "Pipfile").read_text())
-    return " ".join(
-        f"{name}{version}" for name, version in pipfile["packages"].items() if name != "prefect"
-    )
-
 
 if __name__ == "__main__":
     # Midnight Eastern on the 28th of every month
@@ -51,8 +44,5 @@ if __name__ == "__main__":
             "cpu_limit": "2",
             "memory_request": "2Gi",
             "memory_limit": "4Gi",
-            # The pool's image has Prefect but not the pipeline's other packages;
-            # the Prefect image entrypoint pip-installs these when the job starts
-            "env": {"EXTRA_PIP_PACKAGES": pipeline_packages()},
         },
     )
