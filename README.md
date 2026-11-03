@@ -258,11 +258,7 @@ API odometer: 13 requests this run
   | plotly.py | 2024-10-21 | 98 | 0 | 6 | 84 |
   | scikit-learn | 2025-10-06 | 83 | 0 | 44 | 56 |
 
-- **Why keep them:**
-  - **They are real events, not errors.** Impossible dates are already rejected by the dbt singular tests. The burst weeks are human commits (0–1 bot commits each; one week had 44 authors, which looks like a sprint).
-  - **Dropping them would flatter the repos that have them.** Slow merges are evidence about health, so removing them would make the slowest repos look better.
-  - **The scores barely move.** Scoring uses medians and shares, which these records hardly change. Without the outliers, median merge time moves by at most about 2 hours. `commits_per_week`, a mean, moves the most (dask 9.26 → 7.63), but dask is last on that metric either way.
-  - **Capping would distort the reported 90th percentiles.**
+**Why I kept them.** My first instinct with outliers was to clean them out, but the more I looked at these records, the less they looked like errors. Anything truly impossible (a PR closed before it was opened, a review before its PR existed) is already rejected by the dbt singular tests, and the burst weeks are human commits -- 0–1 bot commits each, and one week had 44 authors, which honestly looks more like a sprint than a glitch. Slow merges also seemed to me like evidence about health in their own right, so dropping them would mostly just flatter the repos that have them. Further, they barely move the scores. Scoring uses medians and shares, and without the outliers, median merge time moves by at most about 2 hours. `commits_per_week` is a mean, so it moves the most (dask 9.26 → 7.63), but dask is last on that metric either way. Capping wasn't a good fit either, since it would distort the 90th percentiles reported below.
 
 **Descriptive statistics**, read from the marts and never recomputed. These are medians and 90th percentiles, because the durations are right-skewed. Times are in hours:
 
@@ -296,18 +292,9 @@ API odometer: 13 requests this run
 2. **Average** a dimension's metrics to get its subscore.
 3. **Weight** the subscores and add them to get the health score.
 
-**Why min-max:**
-- It keeps proportional spacing. The middle repo lands where it falls between best and worst, whereas ranks would put a full step between near-ties.
-- It gives an interpretable 0–1 scale.
+**Why min-max.** I chose min-max because it keeps the proportional spacing between repos: the middle repo lands wherever it actually falls between best and worst, where ranks would put a full step between two repos that are basically tied. It also gives a 0–1 scale that is easy to read. The trade-off I had to sit with is that it stretches every metric to the full 0–1 range, even when the repos barely differ -- `pct_reviewed_within_7d`, for example, only spans 55–64%. That worried me at first, but I think it's acceptable here for three reasons. The stretched gaps are real rather than noise: scikit-learn's 64.0% ± 1.3 points is clearly above dask's 55.4% ± 2.8 and plotly.py's 54.6% ± 3.8. Statistical ties also stay close (dask and plotly.py score 0.09 and 0.00 on that metric). And the ranking doesn't depend on it, since the sensitivity check below shows first place holds under z-score and rank scaling too. Each run logs every metric's spread, so the effect stays visible.
 
-Its known cost is that it stretches every metric to the full 0–1 range, even when the repos barely differ. For example, `pct_reviewed_within_7d` spans only 55–64%. That is acceptable here for three reasons:
-- **The stretched gaps are real, not noise.** scikit-learn's 64.0% ± 1.3 points is clearly above dask's 55.4% ± 2.8 and plotly.py's 54.6% ± 3.8.
-- **Statistical ties stay close.** dask and plotly.py score 0.09 and 0.00 on that metric.
-- **The ranking doesn't depend on it.** The sensitivity check below shows first place holds under z-score and rank scaling too.
-
-Each run logs every metric's spread, so the effect is visible.
-
-**Why these weights.** They are **rank-sum weights**: dimension *k* of *n* = 6 gets (*n* − *k* + 1) ÷ 21. The order comes from [ASSESSING-HEALTH.md](ASSESSING-HEALTH.md), whose list is ordered by importance (it "ranks last" raw volume metrics):
+**Why these weights.** They are **rank-sum weights**: dimension *k* of *n* = 6 gets (*n* − *k* + 1) ÷ 21. I took the order from [ASSESSING-HEALTH.md](ASSESSING-HEALTH.md), because its list reads as ordered by importance (it "ranks last" raw volume metrics):
 1. maintainer responsiveness
 2. bus factor / contributor diversity
 3. recency of activity
@@ -315,9 +302,7 @@ Each run logs every metric's spread, so the effect is visible.
 5. PR backlog
 6. PR acceptance
 
-This takes the weights from a cited ordering with a standard formula, rather than hand-picked numbers ("why 15% and not 17%?") or equal weights (which ignore the document's priorities). Its assumption is equal steps between ranks.
-
-The low throughput weight is also sensible on its own terms. Merge rate and merge time confuse rigor with health: scikit-learn merges slowest and rejects the most, yet 98.8% of its merged PRs have an approving review.
+My first draft of the weights was hand-picked, and when I checked it against the document, it didn't actually follow the document's order. That's what pushed me toward a formula. Hand-picked numbers invite a "why 15% and not 17%?" question I couldn't really answer, and equal weights would ignore the document's priorities altogether. Rank-sum takes the weights from a cited ordering with a standard formula, and the one assumption I'm making is that the steps between ranks are equal. The low throughput weight also made sense to me on its own terms, since merge rate and merge time seem to confuse rigor with health -- scikit-learn merges slowest and rejects the most, yet 98.8% of its merged PRs have an approving review.
 
 **Ranking** (also written to DuckDB as `health_ranking`, with per-metric scores in `health_metric_scores`):
 
@@ -337,31 +322,15 @@ All three plots use one fixed color per repo: scikit-learn blue, plotly.py aqua,
 
 ![Dimension profile](plots/1_dimension_profile.png)
 
-**Dimension profile.** The three panels are in rank order, each titled with its rank and score, and show the six dimension subscores with their weights. No repo is best at everything; the ranking comes from *which* dimensions each repo wins.
-- **scikit-learn** is best or near-best on the three heaviest dimensions: responsiveness, contributor base and activity trend, which together are 71% of the weight. It is worst on backlog and throughput.
-- **dask** is nearly the mirror image. It merges fastest and most often, but scores worst on activity trend and low on contributor base.
-- **plotly.py** sits in between. It is best on backlog but worst on contributor base, where a single author wrote 34% of its merged PRs.
-
-The pattern suggests a trade-off between rigor and speed. scikit-learn's slow, selective merging comes with near-universal approving reviews, while dask's fast merging comes from a small, shrinking core.
+**Dimension profile.** The three panels are in rank order, each titled with its rank and score, and show the six dimension subscores with their weights. What stood out to me first is that no repo is best at everything, so the ranking really comes down to *which* dimensions each repo wins. scikit-learn is best or near-best on the three heaviest dimensions (responsiveness, contributor base and activity trend, which together are 71% of the weight), but it is worst on backlog and throughput. dask is nearly the mirror image: it merges fastest and most often, but scores worst on activity trend and low on contributor base. plotly.py sits somewhere in between, best on backlog but worst on contributor base, where a single author wrote 34% of its merged PRs. Seeing them side by side, I read it as a trade-off between rigor and speed -- scikit-learn's slow, selective merging comes with near-universal approving reviews, while dask's fast merging comes from a small, shrinking core.
 
 ![Monthly trends](plots/2_monthly_trends.png)
 
-**Monthly trends.** There is one panel per metric from `mart_repo_monthly`, with a line per repo over January 2024 to November 2026. November 2026 is partial and drawn as a hollow marker.
-- **dask's decline:** commits fell from over 200 a month in early 2024 to none at all in October 2026, and its monthly merge ratio collapsed to 17%, 14% and then 0% from August to October. Yet October brought its most new PRs since early 2024 (64, from 43 authors), and none were merged: outside contributions are arriving faster than anyone merges them. That is the activity trend driving its last place.
-- **scikit-learn's rising rejections:** PRs closed without merging grew from about 20 a month in early 2024 to 67–92 a month in August–October 2026, while its merge ratio drifted from about 85% to under 50%. Active contributors and PRs opened stayed high or grew, so this looks like a growing volume of contributions it declines rather than a slowdown.
-- **The review-time panels** (log scale) are steady for scikit-learn and spiky for the two smaller repos. Their monthly medians rest on few PRs, which is why the score uses whole-window medians instead.
+**Monthly trends.** There is one panel per metric from `mart_repo_monthly`, with a line per repo from January 2024 to November 2026 (November is partial, so it's drawn as a hollow marker). The story that jumped out at me was dask's decline. Its commits fell from over 200 a month in early 2024 to none at all in October 2026, and its monthly merge ratio collapsed to 17%, 14% and then 0% from August to October. What made me look twice is that October also brought its most new PRs since early 2024 (64, from 43 authors), and none were merged, which suggests outside contributions are arriving faster than anyone merges them. That is the activity trend driving its last place. scikit-learn tells a different story: PRs closed without merging grew from about 20 a month in early 2024 to 67–92 a month in August–October 2026, while its merge ratio drifted from about 85% to under 50%. At first that read to me like a slowdown, but active contributors and PRs opened stayed high or grew, so I interpret it more as a growing volume of contributions that it declines. The review-time panels (log scale) are steady for scikit-learn and spiky for the two smaller repos, since their monthly medians rest on few PRs -- which is why the score uses whole-window medians instead.
 
 ![Review speed vs. merge ratio](plots/3_review_vs_merge.png)
 
-**Review speed vs. merge ratio.** Each bubble is one repo-month:
-- x: median hours to first review (log scale)
-- y: merge ratio
-- size: active contributors
-- color: repo
-
-Diamonds mark each repo's whole-window values. There is no simple "faster review, more merges" relationship. The overall diamonds sit within a few hours of each other on review speed, but range from 69% to 87% on merge ratio. What separates the repos is consistency:
-- scikit-learn's large bubbles cluster tightly between about 5 and 30 hours.
-- dask's and plotly.py's small bubbles spread from under an hour to hundreds of hours. Some months they respond almost instantly, and other months not at all, which is what a project looks like when it relies on two or three people.
+**Review speed vs. merge ratio.** Each bubble is one repo-month, with median hours to first review on the x-axis (log scale), merge ratio on the y-axis, bubble size for active contributors and color for the repo; the diamonds mark each repo's whole-window values. I expected faster reviews to line up with more merges, but there isn't a simple relationship like that. The overall diamonds sit within a few hours of each other on review speed, yet range from 69% to 87% on merge ratio. What separates the repos seems to be consistency more than speed. scikit-learn's large bubbles cluster tightly between about 5 and 30 hours, while dask's and plotly.py's small bubbles spread from under an hour to hundreds of hours. Some months they respond almost instantly and other months not at all, which to me is what a project looks like when it relies on two or three people.
 
 ## Design decisions
 
